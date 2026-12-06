@@ -1,7 +1,8 @@
 import 'package:dio/dio.dart';
+import 'package:get/get.dart';
 import 'constants.dart';
 
-class ApiClient {
+class ApiClient extends GetxService {
   static final ApiClient _instance = ApiClient._internal();
   factory ApiClient() => _instance;
 
@@ -13,7 +14,8 @@ class ApiClient {
       BaseOptions(
         baseUrl: AppConstants.apiBaseUrl,
         connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 60),
+        sendTimeout: const Duration(seconds: 60),
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',

@@ -19,7 +19,9 @@ class User {
       email: json['email'] ?? '',
       username: json['username'] ?? '',
       fullName: json['full_name'] ?? '',
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) : null,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'])
+          : null,
     );
   }
 

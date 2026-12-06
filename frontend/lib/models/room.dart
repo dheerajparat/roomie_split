@@ -23,9 +23,24 @@ class RoomMembership {
       userId: json['user_id'],
       user: User.fromJson(json['user']),
       status: json['status'] ?? 'PENDING',
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) : null,
-      respondedAt: json['responded_at'] != null ? DateTime.tryParse(json['responded_at']) : null,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'])
+          : null,
+      respondedAt: json['responded_at'] != null
+          ? DateTime.tryParse(json['responded_at'])
+          : null,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'user_id': userId,
+      'user': user.toJson(),
+      'status': status,
+      'created_at': createdAt?.toIso8601String(),
+      'responded_at': respondedAt?.toIso8601String(),
+    };
   }
 }
 
@@ -54,8 +69,9 @@ class Room {
 
   factory Room.fromJson(Map<String, dynamic> json) {
     var rawMemberships = json['memberships'] as List? ?? [];
-    List<RoomMembership> membersList =
-        rawMemberships.map((m) => RoomMembership.fromJson(m)).toList();
+    List<RoomMembership> membersList = rawMemberships
+        .map((m) => RoomMembership.fromJson(m))
+        .toList();
 
     return Room(
       id: json['id'],
@@ -63,11 +79,27 @@ class Room {
       description: json['description'],
       roomCode: json['room_code'],
       createdById: json['created_by_id'] ?? 0,
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) : null,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'])
+          : null,
       totalMembers: json['total_members'] ?? membersList.length,
       myStatus: json['my_status'],
       memberships: membersList,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'description': description,
+      'room_code': roomCode,
+      'created_by_id': createdById,
+      'created_at': createdAt?.toIso8601String(),
+      'total_members': totalMembers,
+      'my_status': myStatus,
+      'memberships': memberships.map((m) => m.toJson()).toList(),
+    };
   }
 }
 
@@ -95,7 +127,9 @@ class RoomInvitation {
       roomName: json['room_name'] ?? '',
       roomDescription: json['room_description'],
       invitedBy: User.fromJson(json['invited_by']),
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) : null,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'])
+          : null,
     );
   }
 }
