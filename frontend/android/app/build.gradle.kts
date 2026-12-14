@@ -5,6 +5,7 @@ plugins {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     // google_mlkit_text_recognition declares non-Latin recognizers as compileOnly.
     // Package them so R8 can resolve the plugin's optional runtime references.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
@@ -15,10 +16,11 @@ dependencies {
 
 android {
     namespace = "com.roomiesplit.roomie_split"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }

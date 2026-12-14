@@ -80,6 +80,7 @@ class WorkingPileController extends GetxController {
   final currentMonth = _monthOnly(DateTime.now()).obs;
   final activeView = 0.obs;
   final entries = <String, WorkAttendanceEntry>{}.obs;
+  final revision = 0.obs;
   final showCalendarOnOverview = true.obs;
   final isLoading = true.obs;
   final isSaving = false.obs;
@@ -222,9 +223,15 @@ class WorkingPileController extends GetxController {
       final normalizedDate = workDateOnly(date);
       final key = workDateKey(normalizedDate);
       final cleanNote = note.trim();
+      final today = workDateOnly(DateTime.now());
+      final isAutoWorkday = !normalizedDate.isAfter(today) && isWorkday(normalizedDate);
 
-      // Clearing an empty entry restores automatic weekday attendance.
-      if (status == WorkStatus.none && otHours == 0 && cleanNote.isEmpty) {
+      // Keep explicit "none" on past/today weekdays so clearing a day is
+      // preserved instead of being auto-filled back as Present on reload.
+      if (status == WorkStatus.none &&
+          otHours == 0 &&
+          cleanNote.isEmpty &&
+          !isAutoWorkday) {
         entries.remove(key);
       } else {
         entries[key] = WorkAttendanceEntry(
@@ -236,6 +243,7 @@ class WorkingPileController extends GetxController {
       }
       await _persistEntries();
       entries.refresh();
+      revision.value++;
       return true;
     } catch (_) {
       return false;
@@ -266,8 +274,33 @@ class WorkingPileController extends GetxController {
 
     if (changed) {
       entries.refresh();
+      revision.value++;
       await _persistEntries();
     }
+  }
+
+  String buildMonthlyReportText() {
+    final m = currentMonth.value;
+    final monthLabel =
+        '${m.year}-${m.month.toString().padLeft(2, '0')}';
+    final s = stats;
+    final buf = StringBuffer()
+      ..writeln('Working Pile Summary ($monthLabel)')
+      ..writeln(
+        'Present: ${s.present} | Absent: ${s.absent} | OT: ${s.otHours.toStringAsFixed(1)}h | Rate: ${s.attendanceRate.toStringAsFixed(0)}%',
+      )
+      ..writeln('----------------------------------------');
+    final sorted = monthEntries.toList()
+      ..sort((a, b) => a.date.compareTo(b.date));
+    for (final e in sorted) {
+      if (e.status == WorkStatus.none && e.otHours == 0 && e.note.isEmpty) {
+        continue;
+      }
+      final ot = e.otHours > 0 ? ' (+${e.otHours.toStringAsFixed(1)}h OT)' : '';
+      final note = e.note.isNotEmpty ? ' — ${e.note}' : '';
+      buf.writeln('${workDateKey(e.date)}: ${e.status.name.toUpperCase()}$ot$note');
+    }
+    return buf.toString();
   }
 
   Future<void> _persistEntries() async {

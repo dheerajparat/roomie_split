@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import '../controllers/auth_controller.dart';
@@ -11,6 +13,8 @@ import '../controllers/expense_controller.dart';
 import '../controllers/room_controller.dart';
 import '../core/constants.dart';
 import '../models/room.dart';
+import '../screens/scanner/receipt_scanner_screen.dart';
+import '../services/local_ai_assistant.dart';
 import '../services/receipt_analyzer_service.dart';
 import '../services/shared_content_service.dart';
 import 'animated_ui.dart';
@@ -49,10 +53,8 @@ class SmartShareExpenseDialog extends StatefulWidget {
         analyzerOverride: analyzerOverride,
       ),
       transitionBuilder: (ctx, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutBack,
-          reverseCurve: Curves.easeInCubic,
+        final curved = animation.drive(
+          CurveTween(curve: Curves.easeOutCubic),
         );
         return FadeTransition(
           opacity: animation,
@@ -134,7 +136,7 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
     // Keep scanner animation visible briefly so transition feels smooth
     final results = await Future.wait<dynamic>([
       analyzeFuture,
-      Future<void>.delayed(const Duration(milliseconds: 550)),
+      Future<void>.delayed(const Duration(milliseconds: 250)),
     ]);
 
     if (!mounted) return;
@@ -171,14 +173,25 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
     final roomProv = Get.find<RoomController>();
     final room = roomProv.currentRoom;
     if (room == null || room.id != _selectedRoomId) return;
-    final members = room.memberships.where((m) => m.status == 'ACCEPTED').toList();
-    String normalise(String value) => value.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9@._ -]'), '');
+    final members = room.memberships
+        .where((m) => m.status == 'ACCEPTED')
+        .toList();
+    String normalise(String value) =>
+        value.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9@._ -]'), '');
     final payerText = normalise(analysis.paidByName ?? '');
     if (payerText.isNotEmpty) {
       for (final member in members) {
-        final candidates = [member.user.fullName, member.user.username, member.user.email]
-            .map(normalise);
-        if (candidates.any((candidate) => candidate == payerText || candidate.contains(payerText) || payerText.contains(candidate))) {
+        final candidates = [
+          member.user.fullName,
+          member.user.username,
+          member.user.email,
+        ].map(normalise);
+        if (candidates.any(
+          (candidate) =>
+              candidate == payerText ||
+              candidate.contains(payerText) ||
+              payerText.contains(candidate),
+        )) {
           _selectedPayerId = member.userId;
           break;
         }
@@ -188,11 +201,37 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
     for (final name in analysis.splitWithNames) {
       final query = normalise(name);
       for (final member in members) {
-        final candidates = [member.user.fullName, member.user.username, member.user.email]
-            .map(normalise);
-        if (candidates.any((candidate) => candidate == query || candidate.contains(query) || query.contains(candidate))) {
+        final candidates = [
+          member.user.fullName,
+          member.user.username,
+          member.user.email,
+        ].map(normalise);
+        if (candidates.any(
+          (candidate) =>
+              candidate == query ||
+              candidate.contains(query) ||
+              query.contains(candidate),
+        )) {
           detectedSplitIds.add(member.userId);
         }
+      }
+    }
+    if (detectedSplitIds.isEmpty &&
+        widget.sharedItem.kind == SharedItemKind.text &&
+        (widget.sharedItem.text ?? '').trim().isNotEmpty) {
+      final auth = Get.find<AuthController>();
+      final localDraft = LocalAiAssistant.respond(
+        message: widget.sharedItem.text!,
+        language: 'auto',
+        room: room,
+        expenses: const [],
+        currentUserId: auth.currentUser?.id,
+      ).draft;
+      if (localDraft != null) {
+        if (payerText.isEmpty && localDraft.paidById != null) {
+          _selectedPayerId = localDraft.paidById;
+        }
+        detectedSplitIds.addAll(localDraft.splitUserIds);
       }
     }
     if (detectedSplitIds.isNotEmpty && mounted) {
@@ -430,9 +469,16 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
     );
   }
 
-  Widget _fieldBadge(ThemeData theme, {required bool detected}) {
+  Widget _fieldBadge(
+    ThemeData theme, {
+    required bool detected,
+    bool compact = false,
+  }) {
+    final label = compact
+        ? (detected ? 'Auto' : 'Manual')
+        : (detected ? 'Auto-detected' : 'Enter manually');
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 3),
       decoration: BoxDecoration(
         color: detected
             ? theme.colorScheme.primaryContainer
@@ -451,7 +497,7 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
           ),
           const SizedBox(width: 4),
           Text(
-            detected ? 'Auto-detected' : 'Enter manually',
+            label,
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w700,
@@ -521,7 +567,10 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                             ),
                           ),
                           IconButton(
-                            onPressed: () => Navigator.of(context).pop(false),
+                            onPressed: () {
+                              FocusScope.of(context).unfocus();
+                              Navigator.of(context).maybePop(false);
+                            },
                             icon: const Icon(Icons.close_rounded),
                           ),
                         ],
@@ -529,7 +578,9 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                       const SizedBox(height: 12),
                       ScanningPulseBox(
                         preview: _buildFilePreview(theme),
-                        label: 'Analyzing shared file...',
+                        label: widget.sharedItem.kind == SharedItemKind.image
+                            ? 'Scanning photo on device...'
+                            : 'Analyzing shared file...',
                       ),
                     ],
                   ),
@@ -623,7 +674,10 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                 ),
               ),
               IconButton(
-                onPressed: () => Navigator.of(context).pop(false),
+                onPressed: () {
+                  FocusScope.of(context).unfocus();
+                  Navigator.of(context).maybePop(false);
+                },
                 icon: const Icon(Icons.close_rounded),
               ),
             ],
@@ -642,7 +696,10 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                   // Preview Banner + Warning
                   ClipRRect(
                     borderRadius: BorderRadius.circular(14),
-                    child: SizedBox(height: 92, child: _buildFilePreview(theme)),
+                    child: SizedBox(
+                      height: 92,
+                      child: _buildFilePreview(theme),
+                    ),
                   ),
                   if (analysis?.warningMessage != null) ...[
                     const SizedBox(height: 10),
@@ -735,8 +792,7 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                     ),
                     const SizedBox(height: 6),
                     DropdownButtonFormField<int>(
-                      initialValue:
-                          rooms.any((r) => r.id == _selectedRoomId)
+                      initialValue: rooms.any((r) => r.id == _selectedRoomId)
                           ? _selectedRoomId
                           : null,
                       hint: const Text('Choose a room'),
@@ -771,10 +827,7 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      _fieldBadge(
-                        theme,
-                        detected: analysis?.hasTitle ?? false,
-                      ),
+                      _fieldBadge(theme, detected: analysis?.hasTitle ?? false),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -817,6 +870,7 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                                 _fieldBadge(
                                   theme,
                                   detected: analysis?.hasAmount ?? false,
+                                  compact: true,
                                 ),
                               ],
                             ),
@@ -869,6 +923,7 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                                 _fieldBadge(
                                   theme,
                                   detected: analysis?.hasDate ?? false,
+                                  compact: true,
                                 ),
                               ],
                             ),
@@ -1063,7 +1118,8 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                                           : 'Custom selected members',
                                       style: TextStyle(
                                         fontSize: 12,
-                                        color: theme.colorScheme.onSurfaceVariant,
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant,
                                       ),
                                     ),
                                   ],
@@ -1204,7 +1260,10 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
                 child: OutlinedButton(
                   onPressed: _isSubmitting
                       ? null
-                      : () => Navigator.of(context).pop(false),
+                      : () {
+                          FocusScope.of(context).unfocus();
+                          Navigator.of(context).maybePop(false);
+                        },
                   child: const Text('Cancel'),
                 ),
               ),
@@ -1231,82 +1290,115 @@ class _SmartShareExpenseDialogState extends State<SmartShareExpenseDialog> {
   }
 }
 
-/// Bottom sheet letting user pick a Photo, PDF, or Paste Bill/UPI Text inside the app.
+/// Bottom sheet letting user scan directly with the phone camera, pick a
+/// gallery screenshot/photo, analyze a PDF, or paste Bill/UPI text.
 class SmartImportSheet {
+  static final ImagePicker _imagePicker = ImagePicker();
+
   static Future<bool?> show(BuildContext context, {int? roomId}) async {
     final theme = Theme.of(context);
+    final supportsCamera =
+        !kIsWeb && (Platform.isAndroid || Platform.isIOS);
     final selected = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Smart Receipt & Bill Import',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Pick a receipt photo, PDF invoice, or paste UPI/SMS text to auto-fill expense details.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 16),
-              ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: theme.colorScheme.primaryContainer,
-                  child: Icon(
-                    Icons.image_search_rounded,
-                    color: theme.colorScheme.primary,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Smart Receipt & Bill Scan',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                title: const Text(
-                  'Scan Receipt / Payment Screenshot',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: const Text('JPG, PNG photo from gallery or files'),
-                onTap: () => Navigator.of(ctx).pop('image'),
-              ),
-              ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: theme.colorScheme.secondaryContainer,
-                  child: Icon(
-                    Icons.picture_as_pdf_rounded,
-                    color: theme.colorScheme.secondary,
+                const SizedBox(height: 4),
+                Text(
+                  'Scan directly on your phone using Camera, Gallery screenshot, PDF, or UPI/SMS text.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
-                title: const Text(
-                  'Analyze PDF Bill / Invoice',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: const Text('Electricity, WiFi, Swiggy, Amazon PDFs'),
-                onTap: () => Navigator.of(ctx).pop('pdf'),
-              ),
-              ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: theme.colorScheme.tertiaryContainer,
-                  child: Icon(
-                    Icons.content_paste_go_rounded,
-                    color: theme.colorScheme.onTertiaryContainer,
+                const SizedBox(height: 16),
+                if (supportsCamera)
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: theme.colorScheme.primary,
+                      child: Icon(
+                        Icons.photo_camera_rounded,
+                        color: theme.colorScheme.onPrimary,
+                      ),
+                    ),
+                    title: const Text(
+                      'Scan Bill with Camera',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: const Text(
+                      'Take a photo of receipt & scan directly on phone',
+                    ),
+                    onTap: () => Navigator.of(ctx).pop('camera'),
                   ),
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: theme.colorScheme.primaryContainer,
+                    child: Icon(
+                      Icons.photo_library_rounded,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  title: const Text(
+                    'Pick Photo / Payment Screenshot',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text(
+                    'GPay, PhonePe, Paytm screenshot or bill photo',
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('gallery'),
                 ),
-                title: const Text(
-                  'Paste UPI / Bill Text',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: theme.colorScheme.secondaryContainer,
+                    child: Icon(
+                      Icons.picture_as_pdf_rounded,
+                      color: theme.colorScheme.secondary,
+                    ),
+                  ),
+                  title: const Text(
+                    'Analyze PDF Bill / Invoice',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text(
+                    'Electricity, WiFi, Swiggy, Amazon PDFs',
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('pdf'),
                 ),
-                subtitle: const Text('Analyze copied SMS or WhatsApp bill'),
-                onTap: () => Navigator.of(ctx).pop('text'),
-              ),
-            ],
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: theme.colorScheme.tertiaryContainer,
+                    child: Icon(
+                      Icons.content_paste_go_rounded,
+                      color: theme.colorScheme.onTertiaryContainer,
+                    ),
+                  ),
+                  title: const Text(
+                    'Paste UPI / Bill Text',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text('Analyze copied SMS or WhatsApp bill'),
+                  onTap: () => Navigator.of(ctx).pop('text'),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1315,30 +1407,9 @@ class SmartImportSheet {
     if (selected == null || !context.mounted) return null;
 
     if (selected == 'text') {
-      final textCtrl = TextEditingController();
       final pasted = await showDialog<String>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Paste Bill / UPI Text'),
-          content: TextField(
-            controller: textCtrl,
-            maxLines: 5,
-            autofocus: true,
-            decoration: const InputDecoration(
-              hintText: 'e.g. Paid ₹450 to Blinkit on 05 Dec 2026',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
-              child: const Text('Analyze'),
-            ),
-          ],
-        ),
+        builder: (_) => const _PasteTextDialog(),
       );
       if (pasted != null && pasted.isNotEmpty && context.mounted) {
         return SmartShareExpenseDialog.show(
@@ -1350,30 +1421,173 @@ class SmartImportSheet {
       return null;
     }
 
+    if (selected == 'camera' || selected == 'gallery') {
+      try {
+        final XFile? picked = selected == 'camera'
+            ? await ReceiptScannerScreen.open(context)
+            : await _imagePicker.pickImage(
+                source: ImageSource.gallery,
+                maxWidth: 2048,
+                imageQuality: 92,
+              );
+        if (picked != null && context.mounted) {
+          final bytes = await picked.readAsBytes();
+          final sizeBytes = bytes.length;
+          if (!context.mounted) return null;
+          return await SmartShareExpenseDialog.show(
+            context,
+            item: SharedItem(
+              kind: SharedItemKind.image,
+              filePath: picked.path,
+              fileBytes: bytes,
+              fileName: picked.name,
+              mimeType: picked.mimeType,
+              sizeBytes: sizeBytes,
+            ),
+            initialRoomId: roomId,
+          );
+        }
+        return null;
+      } on PlatformException catch (e) {
+        if (selected == 'camera') {
+          if (context.mounted) {
+            Get.snackbar(
+              'Camera unavailable',
+              e.message ?? 'Please allow camera access or pick a photo.',
+              snackPosition: SnackPosition.BOTTOM,
+            );
+          }
+          return null;
+        }
+        // Fall through to FilePicker for gallery if ImagePicker failed.
+      } catch (_) {
+        if (selected == 'camera') return null;
+      }
+    }
+
     final isPdf = selected == 'pdf';
-    final file = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: isPdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp'],
-    );
+    PlatformFile? file;
+    try {
+      file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: isPdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp'],
+      );
+    } on PlatformException catch (_) {
+      if (isPdf) {
+        try {
+          file = await FilePicker.pickFile(type: FileType.any);
+        } catch (_) {}
+      }
+    } catch (_) {
+      if (isPdf) {
+        try {
+          file = await FilePicker.pickFile(type: FileType.any);
+        } catch (_) {}
+      }
+    }
     if (file == null || !context.mounted) return null;
 
     final path = file.path;
-    // Keep bytes for every platform. Web has no usable local path, and the
-    // backend AI endpoint needs the bytes for image vision/OCR as well.
-    final bytes = await file.readAsBytes();
-    final sizeBytes = file.lengthSync() ?? await file.length();
+    Uint8List? bytes;
+    try {
+      final read = await file.readAsBytes();
+      if (read.isNotEmpty) bytes = read;
+    } catch (_) {}
+    if ((bytes == null || bytes.isEmpty) &&
+        !kIsWeb &&
+        path != null &&
+        path.isNotEmpty) {
+      try {
+        final localFile = File(path);
+        if (await localFile.exists()) {
+          bytes = await localFile.readAsBytes();
+        }
+      } catch (_) {}
+    }
+
+    if ((bytes == null || bytes.isEmpty) && (path == null || path.isEmpty)) {
+      if (context.mounted) {
+        Get.snackbar(
+          'Could not read file',
+          isPdf
+              ? 'Selected PDF could not be opened. Try saving it locally first.'
+              : 'Selected image could not be opened.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+      return null;
+    }
+
+    int? sizeBytes = bytes?.length;
+    if (sizeBytes == null && !kIsWeb && path != null && path.isNotEmpty) {
+      try {
+        sizeBytes = await File(path).length();
+      } catch (_) {}
+    }
     if (!context.mounted) return null;
+
+    final resolvedIsPdf =
+        isPdf || (file.name.toLowerCase().endsWith('.pdf'));
 
     return SmartShareExpenseDialog.show(
       context,
       item: SharedItem(
-        kind: isPdf ? SharedItemKind.pdf : SharedItemKind.image,
+        kind: resolvedIsPdf ? SharedItemKind.pdf : SharedItemKind.image,
         filePath: path,
         fileBytes: bytes,
         fileName: file.name,
+        mimeType: resolvedIsPdf ? 'application/pdf' : null,
         sizeBytes: sizeBytes,
       ),
       initialRoomId: roomId,
+    );
+  }
+}
+
+class _PasteTextDialog extends StatefulWidget {
+  const _PasteTextDialog();
+
+  @override
+  State<_PasteTextDialog> createState() => _PasteTextDialogState();
+}
+
+class _PasteTextDialogState extends State<_PasteTextDialog> {
+  final _textCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Paste Bill / UPI Text'),
+      content: TextField(
+        controller: _textCtrl,
+        maxLines: 5,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: 'e.g. Paid ₹450 to Blinkit on 05 Dec 2026',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            FocusScope.of(context).unfocus();
+            Navigator.of(context).pop();
+          },
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            FocusScope.of(context).unfocus();
+            Navigator.of(context).pop(_textCtrl.text.trim());
+          },
+          child: const Text('Analyze'),
+        ),
+      ],
     );
   }
 }

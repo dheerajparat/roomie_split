@@ -5,6 +5,7 @@ import '../core/api_client.dart';
 import '../models/balance.dart';
 import '../models/room.dart';
 import '../models/user.dart';
+import '../services/notification_service.dart';
 import '../services/offline_sync_service.dart';
 
 enum RoomSortOption {
@@ -44,6 +45,18 @@ class RoomController extends GetxController {
       return Get.find<OfflineSyncService>();
     }
     return Get.put(OfflineSyncService(enablePlatformListeners: false));
+  }
+
+  void clearSessionData() {
+    _rooms.clear();
+    _pendingInvitations.clear();
+    _pendingSettlementNotifications.clear();
+    _currentRoom.value = null;
+    searchQuery.value = '';
+    onlyCreatedByMe.value = false;
+    sortOption.value = RoomSortOption.recent;
+    _errorMessage.value = null;
+    update();
   }
 
   List<Room> filteredRooms({int? currentUserId}) {
@@ -117,6 +130,12 @@ class RoomController extends GetxController {
       _pendingInvitations.value = list
           .map((inv) => RoomInvitation.fromJson(inv))
           .toList();
+      if (Get.isRegistered<NotificationService>()) {
+        await Get.find<NotificationService>().syncFromRoomAlerts(
+          invitations: _pendingInvitations,
+          settlements: _pendingSettlementNotifications,
+        );
+      }
       update();
     } catch (e) {
       debugPrint('Error fetching pending invites: $e');
@@ -130,6 +149,25 @@ class RoomController extends GetxController {
       _pendingSettlementNotifications.value = list
           .map((item) => SettlementNotification.fromJson(item))
           .toList();
+
+      var deniedList = <SettlementNotification>[];
+      try {
+        final deniedResp = await _api.dio.get('/rooms/settlements/denied');
+        final rawDenied = deniedResp.data as List? ?? const [];
+        deniedList = rawDenied
+            .map((item) => SettlementNotification.fromJson(item))
+            .toList();
+      } catch (_) {
+        // Older backends without /denied still work gracefully.
+      }
+
+      if (Get.isRegistered<NotificationService>()) {
+        await Get.find<NotificationService>().syncFromRoomAlerts(
+          invitations: _pendingInvitations,
+          settlements: _pendingSettlementNotifications,
+          deniedSettlements: deniedList,
+        );
+      }
       update();
     } catch (e) {
       debugPrint('Error fetching settlement notifications: $e');
@@ -139,6 +177,28 @@ class RoomController extends GetxController {
   Future<bool> approveSettlement(int roomId, int settlementId) async {
     try {
       await _api.dio.post('/rooms/$roomId/settlements/$settlementId/verify');
+      _pendingSettlementNotifications.removeWhere(
+        (item) => item.settlementId == settlementId,
+      );
+      update();
+      return true;
+    } catch (e) {
+      _errorMessage.value = _api.getErrorMessage(e);
+      update();
+      return false;
+    }
+  }
+
+  Future<bool> denySettlement(
+    int roomId,
+    int settlementId, {
+    String? reason,
+  }) async {
+    try {
+      await _api.dio.post(
+        '/rooms/$roomId/settlements/$settlementId/deny',
+        data: {'reason': reason ?? 'Payment not received'},
+      );
       _pendingSettlementNotifications.removeWhere(
         (item) => item.settlementId == settlementId,
       );

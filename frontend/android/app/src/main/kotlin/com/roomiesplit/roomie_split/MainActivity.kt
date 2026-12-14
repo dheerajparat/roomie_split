@@ -1,11 +1,14 @@
 package com.roomiesplit.roomie_split
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -17,6 +20,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.roomiesplit.roomie_split/share"
         private const val EVENT_CHANNEL = "com.roomiesplit.roomie_split/share_events"
+        private const val UPDATER_CHANNEL = "com.roomiesplit.roomie_split/app_updater"
     }
 
     private var eventSink: EventChannel.EventSink? = null
@@ -38,7 +42,7 @@ class MainActivity : FlutterActivity() {
             if (eventSink != null) {
                 eventSink?.success(extracted)
             } else {
-                pendingInitialItems = extracted
+                pendingInitialItems = pendingInitialItems + extracted
             }
         }
     }
@@ -62,12 +66,106 @@ class MainActivity : FlutterActivity() {
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
+                    if (pendingInitialItems.isNotEmpty()) {
+                        val items = pendingInitialItems
+                        pendingInitialItems = emptyList()
+                        events?.success(items)
+                    }
                 }
 
                 override fun onCancel(arguments: Any?) {
                     eventSink = null
                 }
             })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getAppInfo" -> {
+                        try {
+                            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getPackageInfo(
+                                    packageName,
+                                    PackageManager.PackageInfoFlags.of(0),
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo(packageName, 0)
+                            }
+                            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                pkgInfo.longVersionCode
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pkgInfo.versionCode.toLong()
+                            }
+                            result.success(
+                                mapOf(
+                                    "versionName" to (pkgInfo.versionName ?: "1.0.0"),
+                                    "versionCode" to versionCode,
+                                    "cacheDir" to cacheDir.absolutePath,
+                                )
+                            )
+                        } catch (e: Exception) {
+                            result.error("APP_INFO_ERROR", e.message, null)
+                        }
+                    }
+                    "canRequestPackageInstalls" -> {
+                        val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            packageManager.canRequestPackageInstalls()
+                        } else {
+                            true
+                        }
+                        result.success(allowed)
+                    }
+                    "openInstallPermissionSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(settingsIntent)
+                        }
+                        result.success(true)
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.error("INVALID_PATH", "APK path is required", null)
+                            return@setMethodCallHandler
+                        }
+                        val apkFile = File(path)
+                        if (!apkFile.exists()) {
+                            result.error("FILE_NOT_FOUND", "Downloaded APK file was not found", null)
+                            return@setMethodCallHandler
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            result.success(mapOf("started" to false, "needsPermission" to true))
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val apkUri = FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                apkFile,
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(installIntent)
+                            result.success(mapOf("started" to true, "needsPermission" to false))
+                        } catch (e: Exception) {
+                            result.error("INSTALL_ERROR", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun extractSharedItems(intent: Intent?): List<Map<String, Any?>> {
@@ -78,31 +176,41 @@ class MainActivity : FlutterActivity() {
         when (action) {
             Intent.ACTION_SEND -> {
                 val mimeType = intent.type ?: ""
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val streamUri = getParcelableUri(intent, Intent.EXTRA_STREAM)
+                    ?: getClipDataUris(intent).firstOrNull()
                 if (streamUri != null) {
-                    copyUriToCache(streamUri, mimeType)?.let { items.add(it) }
-                } else {
-                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-                    if (!sharedText.isNullOrBlank()) {
-                        items.add(
-                            mapOf(
-                                "kind" to "text",
-                                "text" to sharedText,
-                                "mimeType" to (mimeType.ifBlank { "text/plain" }),
-                            )
+                    copyUriToCache(streamUri, mimeType, sharedText)?.let { items.add(it) }
+                } else if (!sharedText.isNullOrBlank()) {
+                    items.add(
+                        mapOf(
+                            "kind" to "text",
+                            "text" to sharedText,
+                            "mimeType" to (mimeType.ifBlank { "text/plain" }),
                         )
-                    }
+                    )
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val mimeType = intent.type ?: ""
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val uris = getParcelableUriList(intent, Intent.EXTRA_STREAM)
+                    .ifEmpty { getClipDataUris(intent) }
                 for (uri in uris) {
-                    copyUriToCache(uri, mimeType)?.let { items.add(it) }
+                    copyUriToCache(uri, mimeType, sharedText)?.let { items.add(it) }
                 }
             }
         }
         return items
+    }
+
+    private fun getClipDataUris(intent: Intent): List<Uri> {
+        val clip = intent.clipData ?: return emptyList()
+        val uris = mutableListOf<Uri>()
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { uris.add(it) }
+        }
+        return uris
     }
 
     @Suppress("DEPRECATION")
@@ -123,13 +231,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun copyUriToCache(uri: Uri, fallbackMime: String): Map<String, Any?>? {
+    private fun copyUriToCache(
+        uri: Uri,
+        fallbackMime: String,
+        captionText: String? = null
+    ): Map<String, Any?>? {
         return try {
-            val resolvedMime = contentResolver.getType(uri) ?: fallbackMime
+            val rawMime = contentResolver.getType(uri) ?: fallbackMime
+            val resolvedMime = if (rawMime.contains("*")) "" else rawMime
             var displayName = queryDisplayName(uri)
             if (displayName.isNullOrBlank()) {
                 val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
-                    ?: if (resolvedMime.contains("pdf")) "pdf" else "jpg"
+                    ?: if (rawMime.contains("pdf", ignoreCase = true)) "pdf" else "jpg"
                 displayName = "shared_${System.currentTimeMillis()}.$ext"
             }
             val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -142,16 +255,20 @@ class MainActivity : FlutterActivity() {
                 }
             } ?: return null
 
-            val isPdf = resolvedMime.lowercase().contains("pdf") ||
+            val isPdf = rawMime.lowercase().contains("pdf") ||
                 safeName.lowercase().endsWith(".pdf")
 
-            mapOf(
+            val result = mutableMapOf<String, Any?>(
                 "kind" to if (isPdf) "pdf" else "image",
                 "filePath" to outFile.absolutePath,
                 "fileName" to displayName,
-                "mimeType" to resolvedMime,
+                "mimeType" to resolvedMime.ifBlank { fallbackMime },
                 "sizeBytes" to outFile.length(),
             )
+            if (!captionText.isNullOrBlank()) {
+                result["text"] = captionText
+            }
+            result
         } catch (_: Exception) {
             null
         }

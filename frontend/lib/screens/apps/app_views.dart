@@ -14,6 +14,10 @@ import '../../controllers/room_controller.dart';
 import '../../models/expense.dart';
 import '../../models/user.dart';
 import '../../services/ai_summary_service.dart';
+import '../../services/local_ai_assistant.dart';
+import '../../services/notification_service.dart';
+import '../../utils/expense_export_formatter.dart';
+import '../notifications/notification_center_screen.dart';
 import '../room/room_detail_screen.dart';
 
 class ExpenseInsightsScreen extends GetView<ExpenseInsightsController> {
@@ -289,17 +293,52 @@ class _MonthlySummaryScreenState extends State<MonthlySummaryScreen> {
   Future<void> _loadAiSummary() async {
     final roomId = _selectedRoomId;
     if (roomId == null) return;
+    final lang = mounted ? Localizations.localeOf(context).languageCode : 'en';
     if (mounted) setState(() => _loadingAiSummary = true);
     try {
       final result = await AiSummaryService.fetchDaily(
         roomId,
-        language: Localizations.localeOf(context).languageCode,
+        language: lang,
       );
       if (!mounted) return;
-      setState(() => _aiSummary = result);
+      // Enrich empty highlights from local expenses if backend had none.
+      if (result.highlights.isEmpty && result.expenseCount > 0) {
+        final local = LocalAiAssistant.buildLocalDailySummary(
+          roomId: roomId,
+          expenses: Get.find<ExpenseController>().expenses,
+          targetDate: DateTime.now(),
+          language: lang,
+        );
+        setState(() {
+          _aiSummary = AiDailySummary(
+            roomId: result.roomId,
+            summaryDate: result.summaryDate,
+            language: result.language,
+            totalAmount: result.totalAmount,
+            expenseCount: result.expenseCount,
+            byCategory: result.byCategory,
+            summary: result.summary,
+            highlights: local.highlights,
+            suggestions: result.suggestions.isNotEmpty
+                ? result.suggestions
+                : local.suggestions,
+            provider: result.provider,
+            warning: null,
+          );
+        });
+      } else {
+        setState(() => _aiSummary = result);
+      }
     } catch (error) {
-      debugPrint('Daily AI summary failed: $error');
-      if (mounted) setState(() => _aiSummary = null);
+      debugPrint('Daily AI summary failed, using local fallback: $error');
+      if (!mounted) return;
+      final local = LocalAiAssistant.buildLocalDailySummary(
+        roomId: roomId,
+        expenses: Get.find<ExpenseController>().expenses,
+        targetDate: DateTime.now(),
+        language: lang,
+      );
+      setState(() => _aiSummary = local);
     } finally {
       if (mounted) setState(() => _loadingAiSummary = false);
     }
@@ -796,6 +835,21 @@ class _RemindersScreenState extends State<RemindersScreen> {
               (e) => _CustomReminder.fromJson(e as Map<String, dynamic>),
             ),
           );
+        if (Get.isRegistered<NotificationService>()) {
+          final now = DateTime.now();
+          final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+          final svc = Get.find<NotificationService>();
+          for (final r in _reminders) {
+            if (!r.completed && !r.dueDate.isAfter(todayEnd)) {
+              await svc.notifyDueReminder(
+                reminderId: r.id,
+                title: r.title,
+                amount: r.amount,
+                dueDate: r.dueDate,
+              );
+            }
+          }
+        }
       }
     } catch (_) {
       // Ignore corrupt local reminders
@@ -887,18 +941,27 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
     if (created == true && mounted) {
       final parsedAmt = double.tryParse(amountCtrl.text.trim());
+      final item = _CustomReminder(
+        id: 'rem_${DateTime.now().microsecondsSinceEpoch}',
+        title: titleCtrl.text.trim(),
+        amount: parsedAmt != null && parsedAmt > 0 ? parsedAmt : null,
+        dueDate: dueDate,
+      );
       setState(() {
-        _reminders.insert(
-          0,
-          _CustomReminder(
-            id: 'rem_${DateTime.now().microsecondsSinceEpoch}',
-            title: titleCtrl.text.trim(),
-            amount: parsedAmt != null && parsedAmt > 0 ? parsedAmt : null,
-            dueDate: dueDate,
-          ),
-        );
+        _reminders.insert(0, item);
       });
       await _saveLocalReminders();
+      final now = DateTime.now();
+      final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+      if (!dueDate.isAfter(todayEnd) &&
+          Get.isRegistered<NotificationService>()) {
+        await Get.find<NotificationService>().notifyDueReminder(
+          reminderId: item.id,
+          title: item.title,
+          amount: item.amount,
+          dueDate: item.dueDate,
+        );
+      }
     }
     titleCtrl.dispose();
     amountCtrl.dispose();
@@ -917,6 +980,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
           icon: const Icon(Icons.arrow_back_rounded),
         ),
         actions: [
+          if (Get.isRegistered<NotificationService>())
+            IconButton(
+              onPressed: () => Get.to(() => const NotificationCenterScreen()),
+              tooltip: 'Notification Center',
+              icon: const Icon(Icons.notifications_rounded),
+            ),
           IconButton(
             onPressed: _refreshAll,
             tooltip: 'Refresh',
@@ -979,24 +1048,64 @@ class _RemindersScreenState extends State<RemindersScreen> {
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       subtitle: Text(
-                        '${s.roomName} • ${DateFormat('dd MMM yyyy').format(s.settledAt)}',
+                        '${s.roomName} • Did payment arrive? (${DateFormat('dd MMM yyyy').format(s.settledAt)})',
                       ),
-                      trailing: FilledButton(
-                        onPressed: () async {
-                          final ok = await roomCtrl.approveSettlement(
-                            s.roomId,
-                            s.settlementId,
-                          );
-                          if (!mounted) return;
-                          Get.snackbar(
-                            ok ? 'Approved' : 'Error',
-                            ok
-                                ? 'Settlement approved!'
-                                : roomCtrl.errorMessage ?? 'Could not approve',
-                            snackPosition: SnackPosition.BOTTOM,
-                          );
-                        },
-                        child: const Text('Approve'),
+                      trailing: Wrap(
+                        spacing: 6,
+                        children: [
+                          OutlinedButton(
+                            onPressed: () async {
+                              final ok = await roomCtrl.denySettlement(
+                                s.roomId,
+                                s.settlementId,
+                              );
+                              if (!mounted) return;
+                              Get.snackbar(
+                                ok ? 'Denied' : 'Error',
+                                ok
+                                    ? 'Payment denied!'
+                                    : roomCtrl.errorMessage ?? 'Could not deny',
+                                snackPosition: SnackPosition.BOTTOM,
+                              );
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: theme.colorScheme.error,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Deny'),
+                          ),
+                          FilledButton(
+                            onPressed: () async {
+                              final ok = await roomCtrl.approveSettlement(
+                                s.roomId,
+                                s.settlementId,
+                              );
+                              if (!mounted) return;
+                              Get.snackbar(
+                                ok ? 'Approved' : 'Error',
+                                ok
+                                    ? 'Settlement approved!'
+                                    : roomCtrl.errorMessage ??
+                                          'Could not approve',
+                                snackPosition: SnackPosition.BOTTOM,
+                              );
+                            },
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Approve'),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1164,33 +1273,13 @@ class _ExportDataScreenState extends State<ExportDataScreen> {
 
   String _buildExportText(String roomName, List<Expense> expenses) {
     if (_asCsv) {
-      final sb = StringBuffer()
-        ..writeln('Date,Title,Category,Amount,PaidBy,Status,Notes');
-      for (final e in expenses) {
-        final date = DateFormat('yyyy-MM-dd').format(e.expenseDate);
-        final title = e.title.replaceAll('"', '""');
-        final notes = (e.description ?? '').replaceAll('"', '""');
-        final status = e.isPendingSync ? 'Offline' : 'Synced';
-        sb.writeln(
-          '$date,"$title","${e.category}",${e.amount.toStringAsFixed(2)},"${e.paidBy.fullName}",$status,"$notes"',
-        );
-      }
-      return sb.toString();
+      return ExpenseExportFormatter.formatCsv(expenses);
     }
-
-    final total = expenses.fold<double>(0, (s, e) => s + e.amount);
-    final sb = StringBuffer()
-      ..writeln('$roomName — Expenses Export')
-      ..writeln('Count: ${expenses.length} | Total: ₹${total.toStringAsFixed(2)}')
-      ..writeln('========================================');
-    for (final e in expenses) {
-      final date = DateFormat('dd MMM yyyy').format(e.expenseDate);
-      final tag = e.isPendingSync ? ' [OFFLINE]' : '';
-      sb.writeln(
-        '• $date | ${e.title} (${e.category}) — ₹${e.amount.toStringAsFixed(2)} by ${e.paidBy.fullName}$tag',
-      );
-    }
-    return sb.toString();
+    return ExpenseExportFormatter.formatSummary(
+      expenses,
+      roomName: roomName,
+      heading: 'Expenses Export',
+    );
   }
 
   @override
@@ -1229,6 +1318,7 @@ class _ExportDataScreenState extends State<ExportDataScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             DropdownButtonFormField<int>(
+              isExpanded: true,
               initialValue: selectedRoom?.id,
               decoration: const InputDecoration(
                 labelText: 'Room',
@@ -1253,7 +1343,7 @@ class _ExportDataScreenState extends State<ExportDataScreen> {
                 ButtonSegment<bool>(
                   value: false,
                   icon: Icon(Icons.notes_rounded),
-                  label: Text('Readable Summary'),
+                  label: Text('Summary'),
                 ),
                 ButtonSegment<bool>(
                   value: true,
@@ -1427,6 +1517,7 @@ class _InviteRoommatesScreenState extends State<InviteRoommatesScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             DropdownButtonFormField<int>(
+              isExpanded: true,
               initialValue: selectedRoom?.id,
               decoration: const InputDecoration(
                 labelText: 'Select Room',
@@ -1556,10 +1647,13 @@ class _InviteRoommatesScreenState extends State<InviteRoommatesScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Current Members (${memberships.length})',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: Text(
+                      'Current Members (${memberships.length})',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                   if (_selectedRoomId != null)

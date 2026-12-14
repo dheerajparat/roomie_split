@@ -2,7 +2,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:roomie_split/screens/home/mainhome.dart';
 import 'package:shorebird_code_push/shorebird_code_push.dart';
 import 'controllers/auth_controller.dart';
 import 'controllers/apps_controller.dart';
@@ -10,13 +9,17 @@ import 'controllers/expense_controller.dart';
 import 'controllers/room_controller.dart';
 import 'controllers/settings_controller.dart';
 import 'core/api_client.dart';
-import 'screens/auth/login_screen.dart';
+import 'screens/auth/auth_wrapper.dart';
 import 'screens/auth/reset_password_screen.dart';
+import 'services/app_update_service.dart';
+import 'services/notification_service.dart';
 import 'services/offline_sync_service.dart';
 import 'services/shared_content_service.dart';
 
+export 'screens/auth/auth_wrapper.dart' show AuthWrapper;
+
 /// Seed colour used for both light and dark themes.
-const _seedColor = Color(0xFF0F766E); // Deep teal
+const _seedColor = Color(0xFF0D9488); // Modern emerald-teal
 
 Future<void> _checkForShorebirdUpdates() async {
   final updater = ShorebirdUpdater();
@@ -43,7 +46,7 @@ class RoomieSplitApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final baseTextTheme = GoogleFonts.interTextTheme();
+    final baseTextTheme = GoogleFonts.plusJakartaSansTextTheme();
     final resetToken = _initialResetToken();
 
     return GetMaterialApp(
@@ -51,13 +54,15 @@ class RoomieSplitApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       initialBinding: BindingsBuilder(() {
         Get.put(ApiClient(), permanent: true);
+        Get.put(AppUpdateService(), permanent: true);
         Get.put(OfflineSyncService(), permanent: true);
         Get.put(SharedContentService(), permanent: true);
         Get.put(AuthController(), permanent: true);
+        Get.put(SettingsController(), permanent: true);
+        Get.put(NotificationService(), permanent: true);
         Get.put(AppsController(), permanent: true);
         Get.put(RoomController(), permanent: true);
         Get.put(ExpenseController(), permanent: true);
-        Get.put(SettingsController(), permanent: true);
       }),
 
       // Light theme
@@ -100,27 +105,32 @@ class RoomieSplitApp extends StatelessWidget {
       seedColor: _seedColor,
       brightness: brightness,
     );
+    final isDark = brightness == Brightness.dark;
+    final scaffoldBg = isDark
+        ? const Color(0xFF0B1115)
+        : const Color(0xFFF5F7FA);
 
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
-      textTheme: brightness == Brightness.dark
-          ? GoogleFonts.interTextTheme(ThemeData.dark().textTheme)
+      textTheme: isDark
+          ? GoogleFonts.plusJakartaSansTextTheme(ThemeData.dark().textTheme)
           : baseTextTheme,
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,
-        scrolledUnderElevation: 1,
-        backgroundColor: colorScheme.surfaceContainerLowest,
+        scrolledUnderElevation: 0.5,
+        backgroundColor: scaffoldBg,
         foregroundColor: colorScheme.onSurface,
         surfaceTintColor: Colors.transparent,
-        titleTextStyle: GoogleFonts.inter(
+        titleTextStyle: GoogleFonts.plusJakartaSans(
           color: colorScheme.onSurface,
           fontSize: 20,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.3,
         ),
       ),
-      scaffoldBackgroundColor: colorScheme.surfaceContainerLowest,
+      scaffoldBackgroundColor: scaffoldBg,
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
@@ -133,18 +143,20 @@ class RoomieSplitApp extends StatelessWidget {
       cardTheme: CardThemeData(
         elevation: 0,
         margin: EdgeInsets.zero,
-        color: colorScheme.surface,
+        color: isDark ? colorScheme.surfaceContainerLow : Colors.white,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: colorScheme.outlineVariant.withAlpha(140)),
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(
+            color: colorScheme.outlineVariant.withAlpha(isDark ? 90 : 120),
+          ),
         ),
       ),
       chipTheme: ChipThemeData(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        side: BorderSide(color: colorScheme.outlineVariant.withAlpha(140)),
+        side: BorderSide(color: colorScheme.outlineVariant.withAlpha(120)),
       ),
       dialogTheme: DialogThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
       ),
       bottomSheetTheme: const BottomSheetThemeData(
         showDragHandle: true,
@@ -154,22 +166,24 @@ class RoomieSplitApp extends StatelessWidget {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: colorScheme.surfaceContainerLowest,
+        fillColor: isDark
+            ? colorScheme.surfaceContainerLow
+            : colorScheme.surfaceContainerLowest,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 15,
         ),
         labelStyle: TextStyle(color: colorScheme.onSurfaceVariant),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: colorScheme.outline),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: colorScheme.outlineVariant),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           borderSide: BorderSide(color: colorScheme.primary, width: 2),
         ),
       ),
@@ -210,17 +224,5 @@ class RoomieSplitApp extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
-  }
-}
-
-class AuthWrapper extends StatelessWidget {
-  const AuthWrapper({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Obx(() {
-      final auth = Get.find<AuthController>();
-      return auth.isAuthenticated ? const Home() : const LoginScreen();
-    });
   }
 }

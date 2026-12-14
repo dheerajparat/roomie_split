@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
 enum SharedItemKind { image, pdf, text }
@@ -51,7 +52,7 @@ class SharedItem {
   }
 }
 
-class SharedContentService extends GetxService {
+class SharedContentService extends GetxService with WidgetsBindingObserver {
   SharedContentService({this.enablePlatformChannels = true});
 
   static const _methodChannel = MethodChannel(
@@ -71,14 +72,25 @@ class SharedContentService extends GetxService {
   void onInit() {
     super.onInit();
     if (enablePlatformChannels) {
+      WidgetsBinding.instance.addObserver(this);
       _initChannels();
     }
   }
 
   @override
   void onClose() {
+    if (enablePlatformChannels) {
+      WidgetsBinding.instance.removeObserver(this);
+    }
     _sub?.cancel();
     super.onClose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      checkInitialSharedItems();
+    }
   }
 
   Future<void> _initChannels() async {

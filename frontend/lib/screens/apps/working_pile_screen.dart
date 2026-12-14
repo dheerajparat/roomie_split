@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 
@@ -33,6 +34,19 @@ class WorkingPileScreen extends GetView<WorkingPileController> {
             ),
           ),
           IconButton(
+            tooltip: 'Copy monthly report',
+            onPressed: () async {
+              final report = controller.buildMonthlyReportText();
+              await Clipboard.setData(ClipboardData(text: report));
+              Get.snackbar(
+                'Report copied',
+                'Monthly attendance & OT summary copied to clipboard.',
+                snackPosition: SnackPosition.BOTTOM,
+              );
+            },
+            icon: const Icon(Icons.copy_all_rounded),
+          ),
+          IconButton(
             tooltip: 'Refresh attendance',
             onPressed: controller.reload,
             icon: const Icon(Icons.refresh_rounded),
@@ -46,12 +60,8 @@ class WorkingPileScreen extends GetView<WorkingPileController> {
         }
         final activeView = controller.activeView.value;
         final showCalendarOnOverview = controller.showCalendarOnOverview.value;
-        // Keep the complete dashboard reactive even though its content is
-        // rendered through nested LayoutBuilder/StatelessWidget layers.
-        final dataRevision = Object.hash(
-          controller.currentMonth.value,
-          controller.entries.length,
-        );
+        // Subscribe to revision + entries so existing-day edits also rebuild.
+        final _ = controller.revision.value + controller.entries.length;
         return LayoutBuilder(
           builder: (context, constraints) {
             final horizontal = constraints.maxWidth >= 900 ? 28.0 : 16.0;
@@ -62,7 +72,6 @@ class WorkingPileScreen extends GetView<WorkingPileController> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 1120),
                   child: Column(
-                    key: ValueKey(dataRevision),
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _WorkingPileHeader(controller: controller),
@@ -149,10 +158,15 @@ class _WorkingPileHeader extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(26),
         gradient: LinearGradient(
-          colors: [
-            scheme.primary,
-            Color.alphaBlend(scheme.tertiary.withAlpha(90), scheme.primary),
-          ],
+          colors: theme.brightness == Brightness.dark
+              ? const [Color(0xFF0F766E), Color(0xFF134E4A)]
+              : [
+                  scheme.primary,
+                  Color.alphaBlend(
+                    scheme.tertiary.withAlpha(90),
+                    scheme.primary,
+                  ),
+                ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -167,36 +181,43 @@ class _WorkingPileHeader extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxWidth < 580;
-          final title = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          final brandRow = Row(
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withAlpha(34),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Icon(
-                      Icons.work_history_rounded,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  const Text(
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: Colors.white.withAlpha(34),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: const Icon(
+                  Icons.work_history_rounded,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
                     'Working Pile',
+                    maxLines: 1,
                     style: TextStyle(
                       color: Colors.white,
-                      fontSize: 22,
+                      fontSize: 21,
                       fontWeight: FontWeight.w800,
                       letterSpacing: -0.5,
                     ),
                   ),
-                ],
+                ),
               ),
-              const SizedBox(height: 20),
+            ],
+          );
+
+          final headline = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Text(
                 'Your month, in motion.',
                 style: TextStyle(
@@ -216,6 +237,15 @@ class _WorkingPileHeader extends StatelessWidget {
                   fontSize: 13,
                 ),
               ),
+            ],
+          );
+
+          final title = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              brandRow,
+              const SizedBox(height: 20),
+              headline,
             ],
           );
 
@@ -304,11 +334,13 @@ class _WorkingPileHeader extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Expanded(child: title),
+                        Expanded(child: brandRow),
                         const SizedBox(width: 8),
                         compactScore,
                       ],
                     ),
+                    const SizedBox(height: 14),
+                    headline,
                     const SizedBox(height: 14),
                     statusPill,
                   ],
@@ -529,10 +561,38 @@ class _Overview extends StatelessWidget {
                     ),
                   ],
                 );
-                final action = FilledButton.icon(
-                  onPressed: () => _openEditorFromContext(context, today),
-                  icon: const Icon(Icons.edit_calendar_rounded, size: 18),
-                  label: const Text('Update today'),
+                final action = Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (controller.todayStatus != WorkStatus.present)
+                      OutlinedButton.icon(
+                        onPressed: () => controller.saveAttendance(
+                          date: today,
+                          status: WorkStatus.present,
+                          otHours: todayEntry?.otHours ?? 0,
+                          note: todayEntry?.note ?? '',
+                        ),
+                        icon: const Icon(Icons.check_rounded, size: 16),
+                        label: const Text('Present'),
+                      ),
+                    if (controller.todayStatus != WorkStatus.absent)
+                      OutlinedButton.icon(
+                        onPressed: () => controller.saveAttendance(
+                          date: today,
+                          status: WorkStatus.absent,
+                          otHours: 0,
+                          note: todayEntry?.note ?? '',
+                        ),
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        label: const Text('Absent'),
+                      ),
+                    FilledButton.icon(
+                      onPressed: () => _openEditorFromContext(context, today),
+                      icon: const Icon(Icons.edit_calendar_rounded, size: 18),
+                      label: const Text('Update today'),
+                    ),
+                  ],
                 );
                 return compact
                     ? Column(
@@ -843,7 +903,7 @@ class _MonthCalendar extends StatelessWidget {
             crossAxisCount: 7,
             crossAxisSpacing: dense ? 5 : 8,
             mainAxisSpacing: dense ? 5 : 8,
-            mainAxisExtent: dense ? 58 : 82,
+            mainAxisExtent: dense ? 64 : 88,
           ),
           itemBuilder: (context, index) {
             if (index < leading || index >= leading + daysInMonth) {
@@ -917,14 +977,18 @@ class _MonthCalendar extends StatelessWidget {
                       ),
                       if ((entry?.otHours ?? 0) > 0)
                         Padding(
-                          padding: const EdgeInsets.only(top: 3),
+                          padding: const EdgeInsets.only(top: 2),
                           child: Center(
-                            child: Text(
-                              'OT ${_formatHours(entry!.otHours)}',
-                              style: TextStyle(
-                                color: scheme.tertiary,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'OT ${_formatHours(entry!.otHours)}',
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: scheme.tertiary,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
                             ),
                           ),
@@ -1172,7 +1236,7 @@ class _AttendanceEditorDialog extends StatelessWidget {
             ),
           ),
           IconButton(
-            onPressed: Get.back,
+            onPressed: () => Navigator.of(context).pop(),
             icon: const Icon(Icons.close_rounded),
           ),
         ],
@@ -1281,13 +1345,17 @@ class _AttendanceEditorDialog extends StatelessWidget {
       actions: [
         Obx(
           () => TextButton(
-            onPressed: editor.isSubmitting.value ? null : Get.back,
+            onPressed: editor.isSubmitting.value
+                ? null
+                : () => Navigator.of(context).pop(),
             child: const Text('Cancel'),
           ),
         ),
         Obx(
           () => FilledButton.icon(
-            onPressed: editor.isSubmitting.value ? null : () => _submit(editor),
+            onPressed: editor.isSubmitting.value
+                ? null
+                : () => _submit(context, editor),
             icon: editor.isSubmitting.value
                 ? const SizedBox(
                     width: 16,
@@ -1302,7 +1370,10 @@ class _AttendanceEditorDialog extends StatelessWidget {
     );
   }
 
-  Future<void> _submit(WorkingPileEditorController editor) async {
+  Future<void> _submit(
+    BuildContext context,
+    WorkingPileEditorController editor,
+  ) async {
     final double? parsedOtHours = editor.otEnabled.value
         ? double.tryParse(editor.otController.text.trim())
         : 0;
@@ -1323,7 +1394,7 @@ class _AttendanceEditorDialog extends StatelessWidget {
       editor.noteController.text,
     );
     editor.isSubmitting.value = false;
-    if (saved) Get.back();
+    if (saved && context.mounted) Navigator.of(context).pop();
   }
 }
 

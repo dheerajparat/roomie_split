@@ -3,9 +3,12 @@ import 'package:get/get.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/expense_controller.dart';
 import '../../controllers/room_controller.dart';
+import '../../services/notification_service.dart';
 import '../../widgets/animated_ui.dart';
 import '../../widgets/offline_sync_banner.dart';
 import '../../widgets/smart_share_expense_dialog.dart';
+import '../apps/ai_chat_screen.dart';
+import '../notifications/notification_center_screen.dart';
 import '../room/room_detail_screen.dart';
 import '../settings/settings_screen.dart';
 
@@ -128,38 +131,76 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    FilledButton.icon(
-                      onPressed: () async {
-                        final success = await roomProv.approveSettlement(
-                          settlement.roomId,
-                          settlement.settlementId,
-                        );
-                        if (!mounted) return;
-                        Get.snackbar(
-                          success ? 'Settlement approved' : 'Approval failed',
-                          success
-                              ? 'Settlement approved successfully.'
-                              : roomProv.errorMessage ??
-                                    'Could not approve settlement',
-                          snackPosition: SnackPosition.BOTTOM,
-                          backgroundColor: success
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.error,
-                          colorText: success
-                              ? theme.colorScheme.onPrimary
-                              : theme.colorScheme.onError,
-                        );
-                      },
-                      icon: const Icon(Icons.check_rounded, size: 18),
-                      label: const Text('Approve'),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton(
+                          onPressed: () async {
+                            final ok = await roomProv.denySettlement(
+                              settlement.roomId,
+                              settlement.settlementId,
+                            );
+                            if (!mounted) return;
+                            Get.snackbar(
+                              ok ? 'Payment denied' : 'Action failed',
+                              ok
+                                  ? 'Marked as not received.'
+                                  : roomProv.errorMessage ??
+                                        'Could not deny settlement',
+                              snackPosition: SnackPosition.BOTTOM,
+                            );
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: theme.colorScheme.error,
+                            side: BorderSide(
+                              color: theme.colorScheme.error.withAlpha(150),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('Deny'),
                         ),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
+                        FilledButton.icon(
+                          onPressed: () async {
+                            final success = await roomProv.approveSettlement(
+                              settlement.roomId,
+                              settlement.settlementId,
+                            );
+                            if (!mounted) return;
+                            Get.snackbar(
+                              success
+                                  ? 'Settlement approved'
+                                  : 'Approval failed',
+                              success
+                                  ? 'Settlement approved successfully.'
+                                  : roomProv.errorMessage ??
+                                        'Could not approve settlement',
+                              snackPosition: SnackPosition.BOTTOM,
+                              backgroundColor: success
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.error,
+                              colorText: success
+                                  ? theme.colorScheme.onPrimary
+                                  : theme.colorScheme.onError,
+                            );
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 16),
+                          label: const Text('Approve'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -269,23 +310,45 @@ class _HomeScreenState extends State<HomeScreen> {
 
       return Scaffold(
         appBar: AppBar(
+          titleSpacing: 12,
           title: Row(
             children: [
               Icon(Icons.home_work_rounded, color: theme.colorScheme.primary),
               const SizedBox(width: 8),
-              Text(
-                'RoomieSplit',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.bold,
+              Flexible(
+                child: Text(
+                  'RoomieSplit',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
           ),
 
           actions: [
+            if (Get.isRegistered<NotificationService>())
+              Obx(() {
+                final unread = Get.find<NotificationService>().unreadCount;
+                return IconButton(
+                  tooltip: 'Notifications',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    Get.to(() => const NotificationCenterScreen());
+                  },
+                  icon: Badge(
+                    isLabelVisible: unread > 0,
+                    label: Text('$unread'),
+                    child: const Icon(Icons.notifications_outlined),
+                  ),
+                );
+              }),
             IconButton(
               icon: const Icon(Icons.document_scanner_rounded),
               tooltip: 'Scan Receipt or PDF',
+              visualDensity: VisualDensity.compact,
               onPressed: () async {
                 final added = await SmartImportSheet.show(context);
                 if (added == true) {
@@ -296,11 +359,12 @@ class _HomeScreenState extends State<HomeScreen> {
             IconButton(
               icon: const Icon(Icons.refresh_rounded),
               tooltip: 'Refresh',
+              visualDensity: VisualDensity.compact,
               onPressed: _refreshData,
             ),
             IconButton(
               icon: CircleAvatar(
-                radius: 16,
+                radius: 15,
                 backgroundColor: theme.colorScheme.primaryContainer,
                 child: Text(
                   auth.currentUser?.fullName.isNotEmpty == true
@@ -309,16 +373,17 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: TextStyle(
                     color: theme.colorScheme.onPrimaryContainer,
                     fontWeight: FontWeight.bold,
-                    fontSize: 14,
+                    fontSize: 13,
                   ),
                 ),
               ),
               tooltip: 'Settings',
+              visualDensity: VisualDensity.compact,
               onPressed: () {
                 Get.to(() => const SettingsScreen());
               },
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 4),
           ],
         ),
         body: Column(
@@ -344,10 +409,15 @@ class _HomeScreenState extends State<HomeScreen> {
                               padding: const EdgeInsets.all(20),
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
-                                  colors: [
-                                    theme.colorScheme.primary,
-                                    theme.colorScheme.tertiary,
-                                  ],
+                                  colors: theme.brightness == Brightness.dark
+                                      ? const [
+                                          Color(0xFF0F766E),
+                                          Color(0xFF134E4A),
+                                        ]
+                                      : [
+                                          theme.colorScheme.primary,
+                                          theme.colorScheme.tertiary,
+                                        ],
                                   begin: Alignment.topLeft,
                                   end: Alignment.bottomRight,
                                 ),
@@ -378,9 +448,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                                   .textTheme
                                                   .titleLarge
                                                   ?.copyWith(
-                                                    color: theme
-                                                        .colorScheme
-                                                        .onPrimary,
+                                                    color: Colors.white,
                                                     fontWeight: FontWeight.w800,
                                                   ),
                                             ),
@@ -391,9 +459,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                                   .textTheme
                                                   .bodySmall
                                                   ?.copyWith(
-                                                    color: theme
-                                                        .colorScheme
-                                                        .onPrimary
+                                                    color: Colors.white
                                                         .withValues(alpha: 0.9),
                                                   ),
                                             ),
@@ -418,10 +484,10 @@ class _HomeScreenState extends State<HomeScreen> {
                                           }
                                         },
                                         style: FilledButton.styleFrom(
-                                          backgroundColor:
-                                              theme.colorScheme.onPrimary,
-                                          foregroundColor:
-                                              theme.colorScheme.primary,
+                                          backgroundColor: Colors.white,
+                                          foregroundColor: const Color(
+                                            0xFF0F766E,
+                                          ),
                                         ),
                                         icon: const Icon(
                                           Icons.document_scanner_rounded,
@@ -430,13 +496,31 @@ class _HomeScreenState extends State<HomeScreen> {
                                         label: const Text('Scan Bill / PDF'),
                                       ),
                                       OutlinedButton.icon(
+                                        onPressed: () {
+                                          Get.to(() => const AiChatScreen());
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: Colors.white,
+                                          side: BorderSide(
+                                            color: Colors.white.withValues(
+                                              alpha: 0.65,
+                                            ),
+                                          ),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.auto_awesome_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('AI Chat'),
+                                      ),
+                                      OutlinedButton.icon(
                                         onPressed: _showCreateRoomDialog,
                                         style: OutlinedButton.styleFrom(
-                                          foregroundColor:
-                                              theme.colorScheme.onPrimary,
+                                          foregroundColor: Colors.white,
                                           side: BorderSide(
-                                            color: theme.colorScheme.onPrimary
-                                                .withValues(alpha: 0.6),
+                                            color: Colors.white.withValues(
+                                              alpha: 0.65,
+                                            ),
                                           ),
                                         ),
                                         icon: const Icon(
@@ -655,12 +739,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Your Rooms',
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
+                        Expanded(
+                          child: Text(
+                            'Your Rooms',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         FilledButton.icon(
                           onPressed: _showCreateRoomDialog,
                           icon: const Icon(Icons.add_rounded),
@@ -912,28 +1001,36 @@ class _HomeScreenState extends State<HomeScreen> {
                                                 ),
                                               ],
                                               const SizedBox(height: 8),
-                                              Row(
+                                              Wrap(
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                spacing: 10,
+                                                runSpacing: 4,
                                                 children: [
-                                                  Icon(
-                                                    Icons.people_outline,
-                                                    size: 16,
-                                                    color: theme
-                                                        .colorScheme
-                                                        .onSurfaceVariant,
+                                                  Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        Icons.people_outline,
+                                                        size: 16,
+                                                        color: theme
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        '${room.totalMembers} active',
+                                                        style: TextStyle(
+                                                          color: theme
+                                                              .colorScheme
+                                                              .onSurfaceVariant,
+                                                          fontSize: 12,
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
-                                                  const SizedBox(width: 4),
-                                                  Text(
-                                                    '${room.totalMembers} active',
-                                                    style: TextStyle(
-                                                      color: theme
-                                                          .colorScheme
-                                                          .onSurfaceVariant,
-                                                      fontSize: 12,
-                                                    ),
-                                                  ),
-                                                  if (room.roomCode !=
-                                                      null) ...[
-                                                    const SizedBox(width: 12),
+                                                  if (room.roomCode != null)
                                                     Container(
                                                       padding:
                                                           const EdgeInsets.symmetric(
@@ -958,7 +1055,6 @@ class _HomeScreenState extends State<HomeScreen> {
                                                         ),
                                                       ),
                                                     ),
-                                                  ],
                                                 ],
                                               ),
                                             ],

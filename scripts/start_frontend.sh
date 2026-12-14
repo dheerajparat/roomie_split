@@ -11,7 +11,7 @@ if [ -f "$DIR/.env" ]; then
     set +a
 fi
 
-API_BASE_URL="${FRONTEND_API_BASE_URL:-http://localhost:8000/api}"
+API_BASE_URL="${FRONTEND_API_BASE_URL:-https://roomiesplitbackend-production.up.railway.app/api}"
 
 # Check if desktop or web
 if [ "$1" = "web" ]; then

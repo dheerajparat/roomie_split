@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants.dart';
 import '../../controllers/auth_controller.dart';
 import '../../controllers/room_controller.dart';
@@ -9,9 +11,13 @@ import '../../controllers/expense_controller.dart';
 import '../../models/expense.dart';
 import '../../models/expense_filter.dart';
 import '../../models/balance.dart';
+import '../../models/user.dart';
 import '../../services/offline_sync_service.dart';
+import '../../utils/expense_export_formatter.dart';
+import '../../utils/upi_helper.dart';
 import '../../widgets/animated_ui.dart';
 import '../../widgets/expense_filter_sheet.dart';
+import '../../widgets/floating_room_nav.dart';
 import '../../widgets/offline_sync_banner.dart';
 import '../../widgets/smart_share_expense_dialog.dart';
 import 'add_expense_screen.dart';
@@ -67,27 +73,16 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
     );
   }
 
-  Future<void> _copyExpenseSummary(
-    List<Expense> list,
-    String roomName,
-  ) async {
-    final total = list.fold<double>(0, (sum, e) => sum + e.amount);
-    final buffer = StringBuffer()
-      ..writeln('$roomName — Expense Summary')
-      ..writeln('Items: ${list.length} | Total: ₹${total.toStringAsFixed(2)}')
-      ..writeln('----------------------------------------');
-    for (final e in list) {
-      final dateStr = DateFormat('dd MMM yyyy').format(e.expenseDate);
-      final statusTag = e.isPendingSync ? ' [OFFLINE]' : '';
-      buffer.writeln(
-        '• $dateStr | ${e.title} (${e.category}) — ₹${e.amount.toStringAsFixed(2)} (Paid by ${e.paidBy.fullName})$statusTag',
-      );
-    }
-    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+  Future<void> _copyExpenseSummary(List<Expense> list, String roomName) async {
+    final formatted = ExpenseExportFormatter.formatSummary(
+      list,
+      roomName: roomName,
+    );
+    await Clipboard.setData(ClipboardData(text: formatted));
     if (!mounted) return;
     Get.snackbar(
       'Summary copied',
-      '${list.length} expense(s) copied to clipboard.',
+      '${list.length} expense(s) with split details copied to clipboard.',
       snackPosition: SnackPosition.BOTTOM,
     );
   }
@@ -185,96 +180,17 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
   }
 
   void _showSettleUpDialog(
-    int receiverId,
-    String receiverName,
-    double defaultAmount,
-  ) {
-    final amountController = TextEditingController(
-      text: defaultAmount.toStringAsFixed(2),
-    );
-    final noteController = TextEditingController(text: 'Settled via UPI');
-    final expProv = Get.find<ExpenseController>();
-
-    Get.dialog(
-      AlertDialog(
-        title: Text('Settle with $receiverName'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: amountController,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: InputDecoration(
-                labelText: 'Amount (₹)',
-                prefixText: '₹ ',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: noteController,
-              decoration: InputDecoration(
-                labelText: 'Payment Note',
-                hintText: 'e.g. UPI, Cash, Bank transfer',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: Get.back, child: const Text('Cancel')),
-          Obx(
-            () => FilledButton(
-              onPressed: expProv.isLoading
-                  ? null
-                  : () async {
-                      final amt = double.tryParse(amountController.text);
-                      if (amt == null || amt <= 0) return;
-                      final success = await expProv.recordSettlement(
-                        roomId: widget.roomId,
-                        receiverId: receiverId,
-                        amount: amt,
-                        notes: noteController.text,
-                      );
-                      Get.back();
-                      if (!mounted) return;
-                      if (success) {
-                        Get.snackbar(
-                          'Settlement recorded',
-                          '₹$amt recorded successfully.',
-                          snackPosition: SnackPosition.BOTTOM,
-                          backgroundColor: Get.theme.colorScheme.primary,
-                          colorText: Get.theme.colorScheme.onPrimary,
-                        );
-                      } else if (expProv.errorMessage != null) {
-                        Get.snackbar(
-                          'Settlement failed',
-                          expProv.errorMessage!,
-                          snackPosition: SnackPosition.BOTTOM,
-                          backgroundColor: Get.theme.colorScheme.error,
-                          colorText: Get.theme.colorScheme.onError,
-                        );
-                      }
-                    },
-              child: expProv.isLoading
-                  ? SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Theme.of(context).colorScheme.onPrimary,
-                      ),
-                    )
-                  : const Text('Confirm Settlement'),
-            ),
-          ),
-        ],
+    User receiver,
+    double defaultAmount, {
+    bool showQrOnly = false,
+  }) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => _UpiSettleDialog(
+        roomId: widget.roomId,
+        receiver: receiver,
+        defaultAmount: defaultAmount,
+        showQrOnly: showQrOnly,
       ),
     );
   }
@@ -417,7 +333,14 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
     final cat = AppConstants.getCategory(expense.category);
     final theme = Theme.of(context);
     final expProv = Get.find<ExpenseController>();
-    final canDelete = expense.isPendingSync || expense.paidById == currentUserId;
+    final roomProv = Get.find<RoomController>();
+    final isCreator = roomProv.currentRoom?.createdById == currentUserId;
+    final canEdit =
+        expense.isPendingSync ||
+        expense.paidById == currentUserId ||
+        isCreator;
+    final canDelete =
+        expense.isPendingSync || expense.paidById == currentUserId;
 
     Get.bottomSheet(
       SingleChildScrollView(
@@ -577,7 +500,25 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                     icon: const Icon(Icons.edit_outlined, size: 18),
                     label: const Text('Edit'),
                   ),
-                ] else
+                ] else ...[
+                  if (canEdit)
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        Get.back();
+                        final updated = await Get.to(
+                          () => AddExpenseScreen(
+                            roomId: widget.roomId,
+                            initialExpense: expense,
+                            isEditingSynced: true,
+                          ),
+                        );
+                        if (updated == true) {
+                          _loadData();
+                        }
+                      },
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: const Text('Edit'),
+                    ),
                   FilledButton.tonalIcon(
                     onPressed: () async {
                       Get.back();
@@ -594,6 +535,24 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                     icon: const Icon(Icons.copy_rounded, size: 18),
                     label: const Text('Add Again'),
                   ),
+                ],
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final text = ExpenseExportFormatter.formatSingleExpense(
+                      expense,
+                    );
+                    await Clipboard.setData(ClipboardData(text: text));
+                    if (!mounted) return;
+                    Get.back();
+                    Get.snackbar(
+                      'Record copied',
+                      'Expense and split details copied to clipboard.',
+                      snackPosition: SnackPosition.BOTTOM,
+                    );
+                  },
+                  icon: const Icon(Icons.copy_all_rounded, size: 18),
+                  label: const Text('Copy Record'),
+                ),
                 if (canDelete)
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
@@ -667,14 +626,18 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
           : 0;
 
       return Scaffold(
+        extendBody: true,
         appBar: AppBar(
+          titleSpacing: 0,
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 room?.name ?? 'Room Details',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 18,
+                  fontSize: 17,
                   fontWeight: FontWeight.bold,
                 ),
               ),
@@ -684,11 +647,15 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        'Code: ${room!.roomCode}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: theme.colorScheme.onSurfaceVariant,
+                      Flexible(
+                        child: Text(
+                          'Code: ${room!.roomCode}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 4),
@@ -703,28 +670,28 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
             ],
           ),
           actions: [
-            IconButton(
-              icon: const Icon(Icons.search_rounded),
-              tooltip: 'Search expenses',
-              onPressed: () => _showExpenseSearchDialog(expProv),
-            ),
             Badge(
               isLabelVisible: expProv.filterState.value.activeFilterCount > 0,
               label: Text('${expProv.filterState.value.activeFilterCount}'),
               child: IconButton(
                 icon: const Icon(Icons.tune_rounded),
                 tooltip: 'Filter expenses',
-                onPressed: room == null ? null : () => _openFilterSheet(expProv, room),
+                visualDensity: VisualDensity.compact,
+                onPressed: room == null
+                    ? null
+                    : () => _openFilterSheet(expProv, room),
               ),
             ),
             IconButton(
               icon: const Icon(Icons.auto_awesome_rounded),
               tooltip: 'AI expense chat',
+              visualDensity: VisualDensity.compact,
               onPressed: () => Get.to(() => const AiChatScreen()),
             ),
             IconButton(
               icon: const Icon(Icons.document_scanner_rounded),
               tooltip: 'Scan Receipt / PDF',
+              visualDensity: VisualDensity.compact,
               onPressed: () async {
                 final added = await SmartImportSheet.show(
                   context,
@@ -735,19 +702,16 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                 }
               },
             ),
-            IconButton(
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: _loadData,
-            ),
-            IconButton(
-              icon: const Icon(Icons.person_add_alt_1_rounded),
-              tooltip: 'Invite Roommate',
-              onPressed: _showInviteDialog,
-            ),
             // Overflow menu for room actions
             PopupMenuButton<String>(
               onSelected: (value) {
-                if (value == 'delete_room') {
+                if (value == 'refresh') {
+                  _loadData();
+                } else if (value == 'invite') {
+                  _showInviteDialog();
+                } else if (value == 'search') {
+                  _showExpenseSearchDialog(expProv);
+                } else if (value == 'delete_room') {
                   _showDeleteRoomDialog();
                 } else if (value == 'copy_summary') {
                   _copyExpenseSummary(
@@ -763,6 +727,36 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                 }
               },
               itemBuilder: (ctx) => [
+                const PopupMenuItem(
+                  value: 'refresh',
+                  child: Row(
+                    children: [
+                      Icon(Icons.refresh_rounded, size: 20),
+                      SizedBox(width: 8),
+                      Text('Refresh Room'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'invite',
+                  child: Row(
+                    children: [
+                      Icon(Icons.person_add_alt_1_rounded, size: 20),
+                      SizedBox(width: 8),
+                      Text('Invite Roommate'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'search',
+                  child: Row(
+                    children: [
+                      Icon(Icons.search_rounded, size: 20),
+                      SizedBox(width: 8),
+                      Text('Search Expenses'),
+                    ],
+                  ),
+                ),
                 const PopupMenuItem(
                   value: 'copy_summary',
                   child: Row(
@@ -805,17 +799,6 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
               ],
             ),
           ],
-          bottom: TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            tabs: const [
-              Tab(icon: Icon(Icons.receipt_long_rounded), text: 'Expenses'),
-              Tab(icon: Icon(Icons.calculate_rounded), text: 'Balances'),
-              Tab(icon: Icon(Icons.people_alt_rounded), text: 'Roommates'),
-              Tab(icon: Icon(Icons.handshake_rounded), text: 'Settlements'),
-            ],
-          ),
         ),
         body: Column(
           children: [
@@ -887,6 +870,31 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
           icon: const Icon(Icons.add_shopping_cart_rounded),
           label: const Text('Add Expense'),
         ),
+        bottomNavigationBar: FloatingRoomNav(
+          controller: _tabController,
+          items: const [
+            FloatingNavItem(
+              icon: Icons.receipt_long_outlined,
+              activeIcon: Icons.receipt_long_rounded,
+              label: 'Expenses',
+            ),
+            FloatingNavItem(
+              icon: Icons.calculate_outlined,
+              activeIcon: Icons.calculate_rounded,
+              label: 'Balances',
+            ),
+            FloatingNavItem(
+              icon: Icons.people_alt_outlined,
+              activeIcon: Icons.people_alt_rounded,
+              label: 'Roommates',
+            ),
+            FloatingNavItem(
+              icon: Icons.handshake_outlined,
+              activeIcon: Icons.handshake_rounded,
+              label: 'Settlements',
+            ),
+          ],
+        ),
       );
     });
   }
@@ -911,15 +919,16 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
   }
 
   Future<void> _showExpenseSearchDialog(ExpenseController expProv) async {
-    final searchController = TextEditingController(
-      text: expProv.filterState.value.searchQuery,
-    );
+    // Reuse the screen-owned controller. Disposing a temporary controller at
+    // the exact moment a dialog route is being removed can trigger Flutter's
+    // inherited-element assertion on Android when the user opens Filter next.
+    _expenseSearchController.text = expProv.filterState.value.searchQuery;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Search expenses'),
         content: TextField(
-          controller: searchController,
+          controller: _expenseSearchController,
           autofocus: true,
           onChanged: expProv.setSearchQuery,
           onSubmitted: (_) => Navigator.of(dialogContext).pop(),
@@ -930,7 +939,7 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
               tooltip: 'Clear search',
               icon: const Icon(Icons.close_rounded),
               onPressed: () {
-                searchController.clear();
+                _expenseSearchController.clear();
                 expProv.setSearchQuery('');
               },
             ),
@@ -944,7 +953,6 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
         ],
       ),
     );
-    searchController.dispose();
   }
 
   Widget _buildExpensesTab(
@@ -1141,9 +1149,9 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                     onPressed: filtered.isEmpty
                         ? null
                         : () => _copyExpenseSummary(
-                              filtered,
-                              room?.name ?? 'Room',
-                            ),
+                            filtered,
+                            room?.name ?? 'Room',
+                          ),
                   ),
                 ],
               ),
@@ -1227,7 +1235,7 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                     ],
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 140),
                     itemCount: filtered.length,
                     itemBuilder: (ctx, index) {
                       final expense = filtered[index];
@@ -1240,298 +1248,344 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                         child: AnimatedTapScale(
                           child: Dismissible(
                             key: ValueKey(expense.localId ?? expense.id),
-                        direction: canDelete
-                            ? DismissDirection.endToStart
-                            : DismissDirection.none,
-                        background: Container(
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          margin: const EdgeInsets.only(bottom: 12),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.error,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Icon(
-                            Icons.delete_rounded,
-                            color: Colors.white,
-                          ),
-                        ),
-                        confirmDismiss: (_) async {
-                          if (!canDelete) {
-                            Get.snackbar(
-                              'Cannot delete expense',
-                              'Only the person who paid can delete this expense.',
-                              snackPosition: SnackPosition.BOTTOM,
-                              backgroundColor: Colors.red,
-                              colorText: Colors.white,
-                            );
-                            return false;
-                          }
-                          final confirmed =
-                              await Get.dialog<bool>(
-                                AlertDialog(
-                                  title: const Text('Delete Expense'),
-                                  content: Text(
-                                    'Delete "${expense.title}" (₹${expense.amount.toStringAsFixed(2)})?',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Get.back(result: false),
-                                      child: const Text('Cancel'),
-                                    ),
-                                    FilledButton(
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: Colors.red,
+                            direction: canDelete
+                                ? DismissDirection.endToStart
+                                : DismissDirection.none,
+                            background: Container(
+                              alignment: Alignment.centerRight,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                              ),
+                              margin: const EdgeInsets.only(bottom: 12),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.error,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: const Icon(
+                                Icons.delete_rounded,
+                                color: Colors.white,
+                              ),
+                            ),
+                            confirmDismiss: (_) async {
+                              if (!canDelete) {
+                                Get.snackbar(
+                                  'Cannot delete expense',
+                                  'Only the person who paid can delete this expense.',
+                                  snackPosition: SnackPosition.BOTTOM,
+                                  backgroundColor: Colors.red,
+                                  colorText: Colors.white,
+                                );
+                                return false;
+                              }
+                              final confirmed =
+                                  await Get.dialog<bool>(
+                                    AlertDialog(
+                                      title: const Text('Delete Expense'),
+                                      content: Text(
+                                        'Delete "${expense.title}" (₹${expense.amount.toStringAsFixed(2)})?',
                                       ),
-                                      onPressed: () => Get.back(result: true),
-                                      child: const Text('Delete'),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Get.back(result: false),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.red,
+                                          ),
+                                          onPressed: () =>
+                                              Get.back(result: true),
+                                          child: const Text('Delete'),
+                                        ),
+                                      ],
                                     ),
-                                  ],
-                                ),
-                              ) ??
-                              false;
-                          if (!confirmed) return false;
-                          final success = await expProv.deleteExpense(
-                            widget.roomId,
-                            expense.id,
-                            localId: expense.localId,
-                          );
-                          if (!success && mounted) {
-                            Get.snackbar(
-                              'Delete failed',
-                              expProv.errorMessage ?? 'Failed to delete',
-                              snackPosition: SnackPosition.BOTTOM,
-                              backgroundColor: Colors.red,
-                              colorText: Colors.white,
-                            );
-                          }
-                          return success;
-                        },
-                        child: Card(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          elevation: 1.5,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                            side: expense.isPendingSync
-                                ? BorderSide(
-                                    color: expense.syncError != null
-                                        ? theme.colorScheme.error
-                                        : theme.colorScheme.tertiary,
-                                    width: 1.2,
-                                  )
-                                : BorderSide.none,
-                          ),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () =>
-                                _showExpenseDetails(expense, currentUserId),
-                            child: Padding(
-                              padding: const EdgeInsets.all(16.0),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 48,
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      color: (cat["color"] as Color).withAlpha(
-                                        30,
+                                  ) ??
+                                  false;
+                              if (!confirmed) return false;
+                              final success = await expProv.deleteExpense(
+                                widget.roomId,
+                                expense.id,
+                                localId: expense.localId,
+                              );
+                              if (!success && mounted) {
+                                Get.snackbar(
+                                  'Delete failed',
+                                  expProv.errorMessage ?? 'Failed to delete',
+                                  snackPosition: SnackPosition.BOTTOM,
+                                  backgroundColor: Colors.red,
+                                  colorText: Colors.white,
+                                );
+                              }
+                              return success;
+                            },
+                            child: Card(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              elevation: 1.5,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                                side: expense.isPendingSync
+                                    ? BorderSide(
+                                        color: expense.syncError != null
+                                            ? theme.colorScheme.error
+                                            : theme.colorScheme.tertiary,
+                                        width: 1.2,
+                                      )
+                                    : BorderSide.none,
+                              ),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(16),
+                                onTap: () =>
+                                    _showExpenseDetails(expense, currentUserId),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16.0),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 48,
+                                        height: 48,
+                                        decoration: BoxDecoration(
+                                          color: (cat["color"] as Color)
+                                              .withAlpha(30),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          cat["icon"] as IconData,
+                                          color: cat["color"] as Color,
+                                        ),
                                       ),
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    child: Icon(
-                                      cat["icon"] as IconData,
-                                      color: cat["color"] as Color,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
+                                      const SizedBox(width: 14),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
-                                            Expanded(
-                                              child: Text(
-                                                expense.title,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 16,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Row(
-                                          children: [
-                                            Icon(
-                                              Icons.person_outline_rounded,
-                                              size: 14,
-                                              color: Colors.grey[600],
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Flexible(
-                                              child: Text(
-                                                expense.paidBy.fullName,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: Colors.grey[600],
-                                                  fontSize: 13,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              DateFormat('dd MMM').format(expense.expenseDate),
-                                              style: TextStyle(
-                                                color: Colors.grey[600],
-                                                fontSize: 12,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 4,
-                                          children: [
-                                            if (expense.splits.isNotEmpty)
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 2,
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    expense.title,
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      fontSize: 16,
                                                     ),
-                                                decoration: BoxDecoration(
-                                                  color: theme
-                                                      .colorScheme
-                                                      .surfaceContainerHighest,
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                ),
-                                                child: Tooltip(
-                                                  message:
-                                                      'Split with ${expense.splits.length} ${expense.splits.length == 1 ? 'person' : 'people'} • ₹${(expense.amount / expense.splits.length).toStringAsFixed(1)} each',
-                                                  child: Row(
-                                                    mainAxisSize: MainAxisSize.min,
-                                                    children: [
-                                                      Icon(
-                                                        Icons.group_outlined,
-                                                        size: 14,
-                                                        color: theme.colorScheme.onSurfaceVariant,
-                                                      ),
-                                                      const SizedBox(width: 3),
-                                                      Text(
-                                                        '${expense.splits.length}',
-                                                        style: TextStyle(
-                                                          color: theme.colorScheme.onSurfaceVariant,
-                                                          fontSize: 11,
-                                                          fontWeight: FontWeight.w700,
-                                                        ),
-                                                      ),
-                                                    ],
                                                   ),
                                                 ),
-                                              ),
-                                            if (expense.isPendingSync)
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 7,
-                                                      vertical: 2,
-                                                    ),
-                                                decoration: BoxDecoration(
-                                                  color: expense.syncError != null
-                                                      ? theme
-                                                            .colorScheme
-                                                            .errorContainer
-                                                      : theme
-                                                            .colorScheme
-                                                            .tertiaryContainer,
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                ),
-                                                child: Row(
+                                              ],
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Wrap(
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              spacing: 6,
+                                              runSpacing: 2,
+                                              children: [
+                                                Row(
                                                   mainAxisSize:
                                                       MainAxisSize.min,
                                                   children: [
                                                     Icon(
-                                                      expense.syncError != null
-                                                          ? Icons
-                                                                .error_outline_rounded
-                                                          : Icons
-                                                                .cloud_upload_outlined,
-                                                      size: 12,
-                                                      color: expense.syncError !=
-                                                              null
-                                                          ? theme
-                                                                .colorScheme
-                                                                .onErrorContainer
-                                                          : theme
-                                                                .colorScheme
-                                                                .onTertiaryContainer,
+                                                      Icons
+                                                          .person_outline_rounded,
+                                                      size: 14,
+                                                      color: Colors.grey[600],
                                                     ),
                                                     const SizedBox(width: 4),
-                                                    Text(
-                                                      expense.syncError != null
-                                                          ? 'Sync failed'
-                                                          : 'Offline • Pending',
-                                                      style: TextStyle(
-                                                        fontSize: 11,
-                                                        fontWeight:
-                                                            FontWeight.w700,
-                                                        color:
-                                                            expense.syncError !=
-                                                                null
-                                                            ? theme
-                                                                  .colorScheme
-                                                                  .onErrorContainer
-                                                            : theme
-                                                                  .colorScheme
-                                                                  .onTertiaryContainer,
+                                                    Flexible(
+                                                      child: Text(
+                                                        expense.paidBy.fullName,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          color:
+                                                              Colors.grey[600],
+                                                          fontSize: 13,
+                                                        ),
                                                       ),
                                                     ),
                                                   ],
                                                 ),
-                                              ),
+                                                Text(
+                                                  DateFormat(
+                                                    'dd MMM',
+                                                  ).format(expense.expenseDate),
+                                                  style: TextStyle(
+                                                    color: Colors.grey[600],
+                                                    fontSize: 12,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 4,
+                                              children: [
+                                                if (expense.splits.isNotEmpty)
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 6,
+                                                          vertical: 2,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: theme
+                                                          .colorScheme
+                                                          .surfaceContainerHighest,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            6,
+                                                          ),
+                                                    ),
+                                                    child: Tooltip(
+                                                      message:
+                                                          ExpenseExportFormatter
+                                                              .splitSummaryBadge(
+                                                                expense,
+                                                              ),
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            Icons
+                                                                .group_outlined,
+                                                            size: 14,
+                                                            color: theme
+                                                                .colorScheme
+                                                                .onSurfaceVariant,
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 3,
+                                                          ),
+                                                          Text(
+                                                            '${expense.splits.length}',
+                                                            style: TextStyle(
+                                                              color: theme
+                                                                  .colorScheme
+                                                                  .onSurfaceVariant,
+                                                              fontSize: 11,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w700,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (expense.isPendingSync)
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 7,
+                                                          vertical: 2,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color:
+                                                          expense.syncError !=
+                                                              null
+                                                          ? theme
+                                                                .colorScheme
+                                                                .errorContainer
+                                                          : theme
+                                                                .colorScheme
+                                                                .tertiaryContainer,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            6,
+                                                          ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          expense.syncError !=
+                                                                  null
+                                                              ? Icons
+                                                                    .error_outline_rounded
+                                                              : Icons
+                                                                    .cloud_upload_outlined,
+                                                          size: 12,
+                                                          color:
+                                                              expense.syncError !=
+                                                                  null
+                                                              ? theme
+                                                                    .colorScheme
+                                                                    .onErrorContainer
+                                                              : theme
+                                                                    .colorScheme
+                                                                    .onTertiaryContainer,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Text(
+                                                          expense.syncError !=
+                                                                  null
+                                                              ? 'Sync failed'
+                                                              : 'Offline • Pending',
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                            color:
+                                                                expense.syncError !=
+                                                                    null
+                                                                ? theme
+                                                                      .colorScheme
+                                                                      .onErrorContainer
+                                                                : theme
+                                                                      .colorScheme
+                                                                      .onTertiaryContainer,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
                                           ],
                                         ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                        '₹${expense.amount.toStringAsFixed(0)}',
-                                        style: const TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.bold,
-                                        ),
                                       ),
-                                      const SizedBox(height: 4),
-                                      if (canDelete)
-                                        Icon(
-                                          Icons.swipe_left_rounded,
-                                          size: 14,
-                                          color: Colors.grey[400],
-                                        )
-                                      else
-                                        Icon(
-                                          Icons.info_outline,
-                                          size: 16,
-                                          color: Colors.grey[400],
-                                        ),
+                                      const SizedBox(width: 8),
+                                      Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.end,
+                                        children: [
+                                          Text(
+                                            '₹${expense.amount.toStringAsFixed(0)}',
+                                            style: const TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          if (canDelete)
+                                            Icon(
+                                              Icons.swipe_left_rounded,
+                                              size: 14,
+                                              color: Colors.grey[400],
+                                            )
+                                          else
+                                            Icon(
+                                              Icons.info_outline,
+                                              size: 16,
+                                              color: Colors.grey[400],
+                                            ),
+                                        ],
+                                      ),
                                     ],
                                   ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
                         ),
                       );
                     },
@@ -1598,7 +1652,7 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
     final isPositive = myBalance.netBalance >= 0;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 140),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
@@ -1879,13 +1933,12 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
               ),
             ),
 
-            // Settle Button (only shown if current user owes)
+            // Pay / Receive QR Button
             if (meOwing) ...[
               const SizedBox(width: 10),
-              FilledButton.tonalIcon(
+              FilledButton.icon(
                 onPressed: () => _showSettleUpDialog(
-                  trans.toUser.id,
-                  trans.toUser.fullName,
+                  trans.toUser,
                   trans.amount,
                 ),
                 style: FilledButton.styleFrom(
@@ -1899,9 +1952,34 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-                icon: const Icon(Icons.payments_outlined, size: 17),
+                icon: const Icon(Icons.payments_rounded, size: 17),
                 label: const Text(
-                  'Settle up',
+                  'Pay',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ] else if (owedToMe) ...[
+              const SizedBox(width: 10),
+              OutlinedButton.icon(
+                onPressed: () => _showSettleUpDialog(
+                  trans.toUser,
+                  trans.amount,
+                  showQrOnly: true,
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.qr_code_2_rounded, size: 17),
+                label: const Text(
+                  'Show QR',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -1944,7 +2022,7 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
         .toList();
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 140),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
@@ -2030,14 +2108,18 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                         ),
                       ),
                     ),
-                    title: Row(
+                    title: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 4,
                       children: [
                         Text(
                           m.user.fullName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
-                        if (isMemberCreator) ...[
-                          const SizedBox(width: 6),
+                        if (isMemberCreator)
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -2056,10 +2138,13 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                               ),
                             ),
                           ),
-                        ],
                       ],
                     ),
-                    subtitle: Text('@${m.user.username} • ${m.user.email}'),
+                    subtitle: Text(
+                      '@${m.user.username}\n${m.user.email}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     trailing: (canRemove || canLeave)
                         ? TextButton(
                             style: TextButton.styleFrom(
@@ -2266,179 +2351,910 @@ class _RoomDetailScreenState extends State<RoomDetailScreen>
                     ],
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 140),
                     itemCount: filtered.length,
                     itemBuilder: (ctx, index) {
                       final s = filtered[index];
-          final canVerify = s.receiverId == currentUserId && !s.isVerified;
+                      final canVerify =
+                          s.receiverId == currentUserId && s.isPending;
 
-          return Card(
-            margin: const EdgeInsets.only(bottom: 10),
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: Row(
-                children: [
-                  // Icon
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: s.isVerified
-                          ? theme.colorScheme.primaryContainer
-                          : theme.colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      s.isVerified
-                          ? Icons.verified_rounded
-                          : Icons.payment_rounded,
-                      color: s.isVerified
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurfaceVariant,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-
-                  // Details
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.payerId == currentUserId
-                              ? 'You marked a payment to ${s.receiver.fullName}'
-                              : '${s.payer.fullName} marked a payment to you',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: theme.colorScheme.onSurface,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '₹${s.amount.toStringAsFixed(2)} • ${DateFormat('dd MMM yyyy').format(s.settledAt)}',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: theme.colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        if (s.notes != null && s.notes!.isNotEmpty)
-                          Text(
-                            s.notes!,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: theme.colorScheme.onSurface.withValues(
-                                alpha: 0.55,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(width: 8),
-
-                  // Verify chip or verified badge
-                  if (s.isVerified)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.check_circle_rounded,
-                            size: 14,
-                            color: theme.colorScheme.primary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Approved',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: theme.colorScheme.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (canVerify)
-                    FilledButton.tonal(
-                      onPressed: () async {
-                        final success = await expProv.verifySettlement(
-                          widget.roomId,
-                          s.id,
-                        );
-                        if (!success && mounted) {
-                          Get.snackbar(
-                            'Verification failed',
-                            expProv.errorMessage ?? 'Failed to verify',
-                            snackPosition: SnackPosition.BOTTOM,
-                            backgroundColor: Colors.red,
-                            colorText: Colors.white,
-                          );
-                        }
-                      },
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        elevation: 0,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                      ),
-                      child: const Text(
-                        'Approve',
-                        style: TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    )
-                  else
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.errorContainer.withValues(
-                          alpha: 0.4,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          child: Row(
+                            children: [
+                              // Icon
+                              Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: s.isApproved
+                                      ? theme.colorScheme.primaryContainer
+                                      : s.isDenied
+                                          ? theme.colorScheme.errorContainer
+                                          : theme
+                                                .colorScheme
+                                                .surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  s.isApproved
+                                      ? Icons.verified_rounded
+                                      : s.isDenied
+                                          ? Icons.cancel_rounded
+                                          : Icons.payment_rounded,
+                                  color: s.isApproved
+                                      ? theme.colorScheme.primary
+                                      : s.isDenied
+                                          ? theme.colorScheme.error
+                                          : theme.colorScheme.onSurfaceVariant,
+                                  size: 22,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+
+                              // Details
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      s.payerId == currentUserId
+                                          ? 'You marked a payment to ${s.receiver.fullName}'
+                                          : '${s.payer.fullName} marked a payment to you',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                            color: theme.colorScheme.onSurface,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '₹${s.amount.toStringAsFixed(2)} • ${DateFormat('dd MMM yyyy').format(s.settledAt)}',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    if (s.notes != null && s.notes!.isNotEmpty)
+                                      Text(
+                                        s.notes!,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: theme.colorScheme.onSurface
+                                              .withValues(alpha: 0.55),
+                                        ),
+                                      ),
+                                    if (s.isDenied &&
+                                        s.deniedReason != null &&
+                                        s.deniedReason!.isNotEmpty)
+                                      Text(
+                                        'Denied: ${s.deniedReason!}',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: theme.colorScheme.error,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+
+                              const SizedBox(width: 8),
+
+                              // Verify/Deny actions or status badge
+                              Flexible(
+                                flex: 0,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 152,
+                                  ),
+                                  child: s.isApproved
+                                      ? Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: theme
+                                                .colorScheme
+                                                .primaryContainer,
+                                            borderRadius: BorderRadius.circular(
+                                              20,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.check_circle_rounded,
+                                                size: 14,
+                                                color:
+                                                    theme.colorScheme.primary,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Flexible(
+                                                child: Text(
+                                                  'Approved',
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: theme
+                                                        .colorScheme
+                                                        .primary,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      : s.isDenied
+                                      ? Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: theme
+                                                .colorScheme
+                                                .errorContainer,
+                                            borderRadius: BorderRadius.circular(
+                                              20,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.cancel_rounded,
+                                                size: 14,
+                                                color: theme.colorScheme.error,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Flexible(
+                                                child: Text(
+                                                  'Denied',
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.bold,
+                                                    color:
+                                                        theme.colorScheme.error,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      : canVerify
+                                      ? Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          alignment: WrapAlignment.end,
+                                          children: [
+                                            OutlinedButton(
+                                              onPressed: () async {
+                                                final ok = await expProv
+                                                    .denySettlement(
+                                                      widget.roomId,
+                                                      s.id,
+                                                    );
+                                                if (mounted) {
+                                                  Get.snackbar(
+                                                    ok
+                                                        ? 'Payment denied'
+                                                        : 'Action failed',
+                                                    ok
+                                                        ? '${s.payer.fullName} will be notified.'
+                                                        : expProv.errorMessage ??
+                                                            'Failed to deny',
+                                                    snackPosition:
+                                                        SnackPosition.BOTTOM,
+                                                  );
+                                                }
+                                              },
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor:
+                                                    theme.colorScheme.error,
+                                                side: BorderSide(
+                                                  color: theme.colorScheme.error
+                                                      .withValues(alpha: 0.6),
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 7,
+                                                    ),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                ),
+                                              ),
+                                              child: const Text(
+                                                'Deny',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                            ),
+                                            FilledButton.tonal(
+                                              onPressed: () async {
+                                                final success = await expProv
+                                                    .verifySettlement(
+                                                      widget.roomId,
+                                                      s.id,
+                                                    );
+                                                if (!success && mounted) {
+                                                  Get.snackbar(
+                                                    'Verification failed',
+                                                    expProv.errorMessage ??
+                                                        'Failed to verify',
+                                                    snackPosition:
+                                                        SnackPosition.BOTTOM,
+                                                    backgroundColor: Colors.red,
+                                                    colorText: Colors.white,
+                                                  );
+                                                }
+                                              },
+                                              style: FilledButton.styleFrom(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 7,
+                                                    ),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                ),
+                                              ),
+                                              child: const Text(
+                                                'Settle',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        )
+                                      : Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: theme
+                                                .colorScheme
+                                                .errorContainer
+                                                .withValues(alpha: 0.4),
+                                            borderRadius: BorderRadius.circular(
+                                              20,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            'Pending',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: theme.colorScheme.error,
+                                            ),
+                                          ),
+                                        ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        'Awaiting approval',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          );
+                      );
                     },
                   ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _UpiSettleDialog extends StatefulWidget {
+  final int roomId;
+  final User receiver;
+  final double defaultAmount;
+  final bool showQrOnly;
+
+  const _UpiSettleDialog({
+    required this.roomId,
+    required this.receiver,
+    required this.defaultAmount,
+    this.showQrOnly = false,
+  });
+
+  @override
+  State<_UpiSettleDialog> createState() => _UpiSettleDialogState();
+}
+
+class _UpiSettleDialogState extends State<_UpiSettleDialog> {
+  late final TextEditingController _amountCtrl;
+  late final TextEditingController _noteCtrl;
+  late final TextEditingController _upiOrPhoneCtrl;
+  UpiValidationResult? _validation;
+  String? _selectedMode; // null = choose first, 'ONLINE_UPI', 'OFFLINE_CASH'
+  bool _launchedUpiApp = false;
+  bool _submitting = false;
+  bool _lookingUp = false;
+  String? _statusMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedMode = widget.showQrOnly ? 'ONLINE_UPI' : null;
+    _amountCtrl = TextEditingController(
+      text: widget.defaultAmount.toStringAsFixed(2),
+    );
+    _noteCtrl = TextEditingController(
+      text: widget.showQrOnly ? 'Settled via UPI' : 'Debt settlement',
+    );
+    final initialUpi = widget.receiver.upiId?.trim() ?? '';
+    _upiOrPhoneCtrl = TextEditingController(text: initialUpi);
+    if (initialUpi.isNotEmpty) {
+      _validation = UpiHelper.validateUpiId(initialUpi);
+    } else {
+      _fetchSavedUpi();
+    }
+  }
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _noteCtrl.dispose();
+    _upiOrPhoneCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetchSavedUpi() async {
+    if (!Get.isRegistered<AuthController>()) return;
+    setState(() => _lookingUp = true);
+    final res = await Get.find<AuthController>().lookupUpi(
+      userId: widget.receiver.id,
+    );
+    if (!mounted) return;
+    setState(() {
+      _lookingUp = false;
+      if (res != null &&
+          res['found'] == true &&
+          (res['upi_id']?.toString().isNotEmpty ?? false)) {
+        final upi = res['upi_id'].toString();
+        _upiOrPhoneCtrl.text = upi;
+        _validation = UpiHelper.validateUpiId(upi);
+        _statusMessage = 'Loaded verified UPI ID for ${widget.receiver.fullName}';
+      }
+    });
+  }
+
+  Future<void> _verifyOrLookup() async {
+    final raw = _upiOrPhoneCtrl.text.trim();
+    if (raw.isEmpty) return;
+
+    // If user typed a 10-digit phone number (no '@'), try looking up saved UPI ID by phone
+    if (!raw.contains('@') && UpiHelper.normalizePhone(raw) != null) {
+      setState(() {
+        _lookingUp = true;
+        _statusMessage = null;
+      });
+      final res = Get.isRegistered<AuthController>()
+          ? await Get.find<AuthController>().lookupUpi(phone: raw)
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _lookingUp = false;
+        if (res != null &&
+            res['found'] == true &&
+            (res['upi_id']?.toString().isNotEmpty ?? false)) {
+          final upi = res['upi_id'].toString();
+          _upiOrPhoneCtrl.text = upi;
+          _validation = UpiHelper.validateUpiId(upi);
+          _statusMessage = 'Found saved UPI ID from phone: $upi';
+        } else {
+          _validation = null;
+          _statusMessage =
+              'Phone number not linked to a saved UPI ID. Tap a handle chip below (e.g. @ybl / @okicici) or enter full UPI ID.';
+        }
+      });
+      return;
+    }
+
+    final localCheck = UpiHelper.validateUpiId(raw);
+    setState(() {
+      _validation = localCheck;
+      _statusMessage = localCheck.message;
+    });
+    if (localCheck.valid && widget.showQrOnly && Get.isRegistered<AuthController>()) {
+      // Save current user's own UPI ID when they verify it in QR receive mode
+      final me = Get.find<AuthController>().currentUser;
+      if (me?.id == widget.receiver.id) {
+        await Get.find<AuthController>().updateUpiProfile(
+          upiId: localCheck.normalized,
+        );
+      }
+    }
+  }
+
+  Future<void> _openUpiApp(Uri uri) async {
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (mounted) {
+        setState(() => _launchedUpiApp = launched);
+      }
+      if (!launched && mounted) {
+        Get.snackbar(
+          'No UPI app opened',
+          'Scan the QR code or copy UPI ID to pay, then tap Notify ${widget.receiver.fullName}.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        Get.snackbar(
+          'Scan QR to pay',
+          'Use any UPI app to scan the QR code shown above.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmSettlement() async {
+    final amt = double.tryParse(_amountCtrl.text.trim());
+    if (amt == null || amt <= 0 || _submitting) return;
+    final mode = _selectedMode ?? 'OFFLINE_CASH';
+    setState(() => _submitting = true);
+    final expProv = Get.find<ExpenseController>();
+    final success = await expProv.recordSettlement(
+      roomId: widget.roomId,
+      receiverId: widget.receiver.id,
+      amount: amt,
+      paymentMode: mode,
+      notes: _noteCtrl.text.trim().isEmpty
+          ? (mode == 'ONLINE_UPI'
+                ? 'Paid via Online UPI'
+                : 'Paid via Offline / Cash')
+          : _noteCtrl.text.trim(),
+    );
+    if (!mounted) return;
+    FocusScope.of(context).unfocus();
+    Navigator.of(context).pop();
+    if (success) {
+      Get.snackbar(
+        'Payment notification sent',
+        '${widget.receiver.fullName} has been asked to confirm ₹${amt.toStringAsFixed(2)} (Approve or Deny).',
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Get.theme.colorScheme.primary,
+        colorText: Get.theme.colorScheme.onPrimary,
+      );
+    } else if (expProv.errorMessage != null) {
+      Get.snackbar(
+        'Settlement failed',
+        expProv.errorMessage!,
+        snackPosition: SnackPosition.BOTTOM,
+        backgroundColor: Get.theme.colorScheme.error,
+        colorText: Get.theme.colorScheme.onError,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final upiValid = _validation?.valid == true && amount > 0;
+    final upiUri = upiValid
+        ? UpiHelper.buildUpiPayUri(
+            upiId: _validation!.normalized,
+            payeeName: widget.receiver.fullName,
+            amount: amount,
+            note: _noteCtrl.text,
+          )
+        : null;
+
+    return AlertDialog(
+      title: Row(
+        children: [
+          Icon(
+            _selectedMode == 'OFFLINE_CASH'
+                ? Icons.payments_outlined
+                : Icons.qr_code_2_rounded,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              widget.showQrOnly
+                  ? 'Receive ₹${widget.defaultAmount.toStringAsFixed(2)}'
+                  : 'Pay ${widget.receiver.fullName}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _amountCtrl,
+                onChanged: (_) => setState(() {}),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Payment Amount (₹)',
+                  prefixText: '₹ ',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              if (!widget.showQrOnly) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'How would you like to pay?',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          setState(() {
+                            _selectedMode = 'OFFLINE_CASH';
+                            _noteCtrl.text = 'Paid via Offline / Cash';
+                          });
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _selectedMode == 'OFFLINE_CASH'
+                                ? theme.colorScheme.primaryContainer
+                                : theme.colorScheme.surfaceContainerHighest
+                                    .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _selectedMode == 'OFFLINE_CASH'
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.outlineVariant,
+                              width: _selectedMode == 'OFFLINE_CASH' ? 1.8 : 1,
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Icon(
+                                Icons.payments_outlined,
+                                color: _selectedMode == 'OFFLINE_CASH'
+                                    ? theme.colorScheme.primary
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Offline / Cash',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          setState(() {
+                            _selectedMode = 'ONLINE_UPI';
+                            _noteCtrl.text = 'Paid via Online UPI';
+                          });
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _selectedMode == 'ONLINE_UPI'
+                                ? theme.colorScheme.primaryContainer
+                                : theme.colorScheme.surfaceContainerHighest
+                                    .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _selectedMode == 'ONLINE_UPI'
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.outlineVariant,
+                              width: _selectedMode == 'ONLINE_UPI' ? 1.8 : 1,
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Icon(
+                                Icons.account_balance_wallet_outlined,
+                                color: _selectedMode == 'ONLINE_UPI'
+                                    ? theme.colorScheme.primary
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Online (UPI App)',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (_selectedMode == 'ONLINE_UPI') ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _upiOrPhoneCtrl,
+                  onChanged: (v) {
+                    setState(() {
+                      _statusMessage = null;
+                      _validation = v.contains('@')
+                          ? UpiHelper.validateUpiId(v)
+                          : null;
+                    });
+                  },
+                  decoration: InputDecoration(
+                    labelText: '${widget.receiver.fullName}\'s UPI ID or Phone',
+                    hintText: 'e.g. name@okicici or 9876543210',
+                    prefixIcon: const Icon(Icons.account_balance_wallet_outlined),
+                    suffixIcon: _lookingUp
+                        ? const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                        : TextButton(
+                            onPressed: _verifyOrLookup,
+                            child: const Text('Verify'),
+                          ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                if (!upiValid &&
+                    _upiOrPhoneCtrl.text.trim().isNotEmpty &&
+                    !_upiOrPhoneCtrl.text.contains('@')) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: UpiHelper.quickHandles.map((handle) {
+                      return ActionChip(
+                        label: Text('@$handle'),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          final raw = _upiOrPhoneCtrl.text.trim();
+                          final digits = UpiHelper.normalizePhone(raw) ?? raw;
+                          _upiOrPhoneCtrl.text = '$digits@$handle';
+                          _verifyOrLookup();
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
+                if (_statusMessage != null || _validation != null) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(
+                        _validation?.verified == true
+                            ? Icons.verified_rounded
+                            : (_validation?.valid == true
+                                  ? Icons.check_circle_outline_rounded
+                                  : Icons.info_outline_rounded),
+                        size: 16,
+                        color: _validation?.valid == true
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _statusMessage ?? _validation!.message,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _validation?.valid == true
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (upiUri != null) ...[
+                  const SizedBox(height: 12),
+                  if (!widget.showQrOnly) ...[
+                    FilledButton.icon(
+                      onPressed: () => _openUpiApp(upiUri),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                      label: Text(
+                        _launchedUpiApp
+                            ? 'Open UPI App Again (₹${amount.toStringAsFixed(0)})'
+                            : 'Open UPI App & Pay ₹${amount.toStringAsFixed(0)}',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: theme.colorScheme.outlineVariant,
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        QrImageView(
+                          data: upiUri.toString(),
+                          version: QrVersions.auto,
+                          size: 168,
+                          backgroundColor: Colors.white,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Or scan with GPay, PhonePe, Paytm or BHIM',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.grey[800],
+                          ),
+                        ),
+                        Text(
+                          'Paying ₹${amount.toStringAsFixed(2)} to ${_validation!.normalized}',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey[600],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              ClipboardData(text: _validation!.normalized),
+                            );
+                            if (mounted) {
+                              Get.snackbar(
+                                'UPI ID copied',
+                                _validation!.normalized,
+                                snackPosition: SnackPosition.BOTTOM,
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Copy UPI ID'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+              if (!widget.showQrOnly && _selectedMode != null) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _noteCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Payment Note',
+                    hintText: 'e.g. Paid via UPI or Cash',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.secondaryContainer
+                        .withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'After submitting, ${widget.receiver.fullName} gets a notification to confirm whether payment arrived (Approve / Deny).',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting
+              ? null
+              : () {
+                  FocusScope.of(context).unfocus();
+                  Navigator.of(context).pop();
+                },
+          child: Text(widget.showQrOnly ? 'Close' : 'Cancel'),
+        ),
+        if (!widget.showQrOnly && _selectedMode != null)
+          FilledButton(
+            onPressed: (_submitting || amount <= 0) ? null : _confirmSettlement,
+            child: _submitting
+                ? const SizedBox(
+                    height: 18,
+                    width: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(
+                    _selectedMode == 'ONLINE_UPI'
+                        ? 'I\'ve Paid • Notify ${widget.receiver.fullName.split(' ').first}'
+                        : 'Paid Cash • Notify ${widget.receiver.fullName.split(' ').first}',
+                  ),
+          ),
+      ],
     );
   }
 }

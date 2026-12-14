@@ -27,5 +27,14 @@ fi
 HOST="${BACKEND_HOST:-0.0.0.0}"
 PORT="${BACKEND_PORT:-8000}"
 
+VENV_BIN=""
+if [ -x "$DIR/backend/.venv/bin/uvicorn" ]; then
+    VENV_BIN="$DIR/backend/.venv/bin/python"
+elif [ -x "$DIR/backend/venv/bin/python" ]; then
+    VENV_BIN="$DIR/backend/venv/bin/python"
+else
+    VENV_BIN="python3"
+fi
+
 echo "Starting RoomieSplit FastAPI backend on http://$HOST:$PORT ..."
-PYTHONPATH=. "$DIR/backend/.venv/bin/uvicorn" app.main:app --host "$HOST" --port "$PORT" --reload
+PYTHONPATH=. "$VENV_BIN" -m uvicorn app.main:app --host "$HOST" --port "$PORT" --reload

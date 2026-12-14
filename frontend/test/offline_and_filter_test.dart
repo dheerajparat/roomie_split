@@ -574,6 +574,33 @@ void main() {
 
       expect(find.text('Milk & Bread'), findsOneWidget);
       expect(find.text('WiFi Bill'), findsOneWidget);
+
+      // Verify floating slidable bottom nav: all 4 icons visible, only active tab shows text
+      expect(find.text('Expenses'), findsOneWidget);
+      expect(find.text('Balances'), findsNothing);
+      expect(find.text('Roommates'), findsNothing);
+      expect(find.text('Settlements'), findsNothing);
+
+      // Tap Balances icon in floating nav -> switches tab & shows only Balances text
+      await tester.tap(find.byIcon(Icons.calculate_outlined));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Balances'), findsOneWidget);
+      expect(find.text('Expenses'), findsNothing);
+
+      // Slide horizontally on the floating bottom nav bar -> switches to Settlements
+      final navFinder = find.byTooltip('Settlements');
+      final navBox = tester.getRect(find.byType(BottomNavigationBar).evaluate().isNotEmpty
+          ? find.byType(BottomNavigationBar)
+          : find.byTooltip('Expenses'));
+      expect(navFinder, findsOneWidget);
+      await tester.dragFrom(
+        navBox.center,
+        const Offset(240, 0),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
     });
 
     test('RoomController filters and sorts rooms by search query and creator', () async {

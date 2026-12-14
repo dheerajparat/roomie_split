@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../controllers/auth_controller.dart';
-import 'login_screen.dart';
+import 'auth_wrapper.dart';
 
 class ResetPasswordScreen extends StatefulWidget {
   final String? initialToken;
@@ -49,7 +49,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         auth.infoMessage ?? 'Password reset successfully.',
         snackPosition: SnackPosition.BOTTOM,
       );
-      Get.offAll(() => const LoginScreen());
+      Get.offAll(() => const AuthWrapper());
     } else {
       Get.snackbar(
         'Password reset failed',

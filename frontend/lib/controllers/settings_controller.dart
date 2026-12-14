@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/notification_service.dart';
+
 class SettingsController extends GetxController {
   static const _pushKey = 'settings_push_notifications_v1';
   static const _darkModeKey = 'settings_dark_mode_v1';
@@ -39,6 +41,9 @@ class SettingsController extends GetxController {
     pushNotifications.value = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_pushKey, value);
+    if (value && Get.isRegistered<NotificationService>()) {
+      await Get.find<NotificationService>().requestPermissions();
+    }
   }
 
   Future<void> setDarkMode(bool value) async {

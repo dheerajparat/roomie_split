@@ -115,9 +115,16 @@ class Settlement {
   final double amount;
   final DateTime settledAt;
   final String? notes;
+  final String status; // PENDING, APPROVED, DENIED
+  final String? paymentMode; // ONLINE_UPI, OFFLINE_CASH
+  final String? deniedReason;
   final bool isVerified;
   final int? verifiedById;
   final DateTime? verifiedAt;
+
+  bool get isApproved => status == 'APPROVED' || isVerified;
+  bool get isDenied => status == 'DENIED';
+  bool get isPending => !isApproved && !isDenied;
 
   Settlement({
     required this.id,
@@ -129,12 +136,20 @@ class Settlement {
     required this.amount,
     required this.settledAt,
     this.notes,
+    this.status = 'PENDING',
+    this.paymentMode,
+    this.deniedReason,
     this.isVerified = false,
     this.verifiedById,
     this.verifiedAt,
   });
 
   factory Settlement.fromJson(Map<String, dynamic> json) {
+    final verified = json['is_verified'] ?? false;
+    final rawStatus = json['status']?.toString().toUpperCase();
+    final derivedStatus = (rawStatus == 'APPROVED' || rawStatus == 'DENIED' || rawStatus == 'PENDING')
+        ? rawStatus!
+        : (verified == true ? 'APPROVED' : 'PENDING');
     return Settlement(
       id: json['id'],
       roomId: json['room_id'],
@@ -145,7 +160,10 @@ class Settlement {
       amount: (json['amount'] as num).toDouble(),
       settledAt: DateTime.parse(json['settled_at']),
       notes: json['notes'],
-      isVerified: json['is_verified'] ?? false,
+      status: derivedStatus,
+      paymentMode: json['payment_mode']?.toString(),
+      deniedReason: json['denied_reason']?.toString(),
+      isVerified: verified,
       verifiedById: json['verified_by_id'],
       verifiedAt: json['verified_at'] != null
           ? DateTime.tryParse(json['verified_at'])
@@ -164,6 +182,9 @@ class Settlement {
       'amount': amount,
       'settled_at': settledAt.toIso8601String(),
       'notes': notes,
+      'status': status,
+      'payment_mode': paymentMode,
+      'denied_reason': deniedReason,
       'is_verified': isVerified,
       'verified_by_id': verifiedById,
       'verified_at': verifiedAt?.toIso8601String(),
@@ -176,18 +197,26 @@ class SettlementNotification {
   final int roomId;
   final String roomName;
   final User payer;
+  final User? receiver;
   final double amount;
   final DateTime settledAt;
   final String? notes;
+  final String status;
+  final String? paymentMode;
+  final String? deniedReason;
 
   SettlementNotification({
     required this.settlementId,
     required this.roomId,
     required this.roomName,
     required this.payer,
+    this.receiver,
     required this.amount,
     required this.settledAt,
     this.notes,
+    this.status = 'PENDING',
+    this.paymentMode,
+    this.deniedReason,
   });
 
   factory SettlementNotification.fromJson(Map<String, dynamic> json) {
@@ -196,9 +225,15 @@ class SettlementNotification {
       roomId: json['room_id'],
       roomName: json['room_name'] ?? '',
       payer: User.fromJson(json['payer']),
+      receiver: json['receiver'] is Map<String, dynamic>
+          ? User.fromJson(json['receiver'] as Map<String, dynamic>)
+          : null,
       amount: (json['amount'] as num).toDouble(),
       settledAt: DateTime.parse(json['settled_at']),
       notes: json['notes'],
+      status: json['status']?.toString().toUpperCase() ?? 'PENDING',
+      paymentMode: json['payment_mode']?.toString(),
+      deniedReason: json['denied_reason']?.toString(),
     );
   }
 }

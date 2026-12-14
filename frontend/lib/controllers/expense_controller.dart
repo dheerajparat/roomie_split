@@ -6,6 +6,7 @@ import '../models/balance.dart';
 import '../models/expense.dart';
 import '../models/expense_filter.dart';
 import '../models/user.dart';
+import '../services/notification_service.dart';
 import '../services/offline_sync_service.dart';
 import 'auth_controller.dart';
 import 'room_controller.dart';
@@ -13,7 +14,8 @@ import 'room_controller.dart';
 enum SettlementFilter {
   all('All'),
   pending('Awaiting approval'),
-  approved('Approved');
+  approved('Approved'),
+  denied('Denied');
 
   final String label;
   const SettlementFilter(this.label);
@@ -203,10 +205,13 @@ class ExpenseController extends GetxController {
         case SettlementFilter.all:
           break;
         case SettlementFilter.pending:
-          if (s.isVerified) return false;
+          if (!s.isPending) return false;
           break;
         case SettlementFilter.approved:
-          if (!s.isVerified) return false;
+          if (!s.isApproved) return false;
+          break;
+        case SettlementFilter.denied:
+          if (!s.isDenied) return false;
           break;
       }
       if (q.isNotEmpty) {
@@ -282,6 +287,17 @@ class ExpenseController extends GetxController {
           serverExpenses,
           userId: _currentUserId,
         );
+        if (Get.isRegistered<NotificationService>()) {
+          final roomName = Get.isRegistered<RoomController>()
+              ? Get.find<RoomController>().currentRoom?.name
+              : null;
+          await Get.find<NotificationService>().syncFromExpenses(
+            roomId: roomId,
+            roomName: roomName,
+            expenses: serverExpenses,
+            currentUserId: _currentUserId,
+          );
+        }
       }
       _expenses.value = await _mergeWithPending(roomId, serverExpenses);
       _isLoading.value = false;
@@ -509,6 +525,9 @@ class ExpenseController extends GetxController {
       if (syncedCount > 0) {
         _sync.lastSyncMessage.value =
             'Uploaded $syncedCount offline ${syncedCount == 1 ? 'expense' : 'expenses'}';
+        if (Get.isRegistered<NotificationService>()) {
+          await Get.find<NotificationService>().notifyOfflineSynced(syncedCount);
+        }
       }
 
       final activeRoom = _currentRoomId.value;
@@ -551,6 +570,66 @@ class ExpenseController extends GetxController {
     } finally {
       _isSyncingLock = false;
       _sync.isSyncing.value = false;
+    }
+  }
+
+  Future<bool> updateExpense({
+    required int roomId,
+    required int expenseId,
+    required String title,
+    required double amount,
+    required String category,
+    required DateTime expenseDate,
+    int? paidById,
+    List<int>? splitUserIds,
+    String? description,
+  }) async {
+    _isLoading.value = true;
+    _errorMessage.value = null;
+    update();
+
+    try {
+      final dateStr =
+          '${expenseDate.year.toString().padLeft(4, '0')}-${expenseDate.month.toString().padLeft(2, '0')}-${expenseDate.day.toString().padLeft(2, '0')}';
+
+      final data = <String, dynamic>{
+        'title': title.trim(),
+        'amount': amount,
+        'category': category,
+        'expense_date': dateStr,
+        'description': description?.trim().isNotEmpty == true
+            ? description!.trim()
+            : '',
+      };
+      if (paidById != null) {
+        data['paid_by_id'] = paidById;
+      }
+      data['split_user_ids'] = splitUserIds ?? const <int>[];
+
+      final response = await _api.dio.put(
+        '/rooms/$roomId/expenses/$expenseId',
+        data: data,
+      );
+      _sync.markOnline();
+      final updatedExpense = Expense.fromJson(response.data);
+      final idx = _expenses.indexWhere((e) => e.id == expenseId);
+      if (idx != -1) {
+        _expenses[idx] = updatedExpense;
+      }
+      await _sync.cacheExpenses(
+        roomId,
+        _expenses.where((e) => !e.isPendingSync).toList(),
+        userId: _currentUserId,
+      );
+      await fetchBalances(roomId);
+      _isLoading.value = false;
+      update();
+      return true;
+    } catch (e) {
+      _isLoading.value = false;
+      _errorMessage.value = _api.getErrorMessage(e);
+      update();
+      return false;
     }
   }
 
@@ -620,6 +699,7 @@ class ExpenseController extends GetxController {
     required int receiverId,
     required double amount,
     String? notes,
+    String? paymentMode,
   }) async {
     _isLoading.value = true;
     _errorMessage.value = null;
@@ -632,6 +712,7 @@ class ExpenseController extends GetxController {
           'receiver_id': receiverId,
           'amount': amount,
           'notes': notes ?? 'Debt settlement',
+          if (paymentMode != null) 'payment_mode': paymentMode,
         },
       );
       await Future.wait([fetchBalances(roomId), fetchSettlements(roomId)]);
@@ -675,6 +756,31 @@ class ExpenseController extends GetxController {
   Future<bool> verifySettlement(int roomId, int settlementId) async {
     try {
       await _api.dio.post('/rooms/$roomId/settlements/$settlementId/verify');
+      await Future.wait([
+        fetchBalances(roomId),
+        fetchSettlements(roomId),
+        if (Get.isRegistered<RoomController>())
+          Get.find<RoomController>().fetchPendingSettlementNotifications(),
+      ]);
+      update();
+      return true;
+    } catch (e) {
+      _errorMessage.value = _api.getErrorMessage(e);
+      update();
+      return false;
+    }
+  }
+
+  Future<bool> denySettlement(
+    int roomId,
+    int settlementId, {
+    String? reason,
+  }) async {
+    try {
+      await _api.dio.post(
+        '/rooms/$roomId/settlements/$settlementId/deny',
+        data: {'reason': reason ?? 'Payment not received'},
+      );
       await Future.wait([
         fetchBalances(roomId),
         fetchSettlements(roomId),

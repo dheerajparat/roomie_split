@@ -53,6 +53,8 @@ class Room {
   final DateTime? createdAt;
   final int totalMembers;
   final String? myStatus;
+  final double? monthlyBudget;
+  final Map<String, double> categoryBudgets;
   final List<RoomMembership> memberships;
 
   Room({
@@ -64,6 +66,8 @@ class Room {
     this.createdAt,
     this.totalMembers = 0,
     this.myStatus,
+    this.monthlyBudget,
+    this.categoryBudgets = const {},
     this.memberships = const [],
   });
 
@@ -72,6 +76,18 @@ class Room {
     List<RoomMembership> membersList = rawMemberships
         .map((m) => RoomMembership.fromJson(m))
         .toList();
+    final rawCatBudgets = json['category_budgets'];
+    final catBudgets = <String, double>{};
+    if (rawCatBudgets is Map) {
+      rawCatBudgets.forEach((key, value) {
+        final v = value is num
+            ? value.toDouble()
+            : double.tryParse('${value ?? ''}');
+        if (v != null && v >= 0) {
+          catBudgets[key.toString()] = v;
+        }
+      });
+    }
 
     return Room(
       id: json['id'],
@@ -84,6 +100,10 @@ class Room {
           : null,
       totalMembers: json['total_members'] ?? membersList.length,
       myStatus: json['my_status'],
+      monthlyBudget: json['monthly_budget'] is num
+          ? (json['monthly_budget'] as num).toDouble()
+          : double.tryParse('${json['monthly_budget'] ?? ''}'),
+      categoryBudgets: catBudgets,
       memberships: membersList,
     );
   }
@@ -98,6 +118,8 @@ class Room {
       'created_at': createdAt?.toIso8601String(),
       'total_members': totalMembers,
       'my_status': myStatus,
+      'monthly_budget': monthlyBudget,
+      'category_budgets': categoryBudgets,
       'memberships': memberships.map((m) => m.toJson()).toList(),
     };
   }

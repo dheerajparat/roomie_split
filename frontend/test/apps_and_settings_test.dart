@@ -178,8 +178,7 @@ void main() {
     Get.put(apiClient);
     Get.put(OfflineSyncService(enablePlatformListeners: false));
     Get.put(AuthController());
-    final roomCtrl = Get.put(RoomController());
-    await roomCtrl.fetchRooms();
+    Get.put(RoomController());
 
     await tester.pumpWidget(
       const GetMaterialApp(home: InviteRoommatesScreen()),

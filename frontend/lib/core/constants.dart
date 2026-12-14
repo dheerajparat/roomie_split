@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 
 class AppConstants {
+  static const String appVersion = '1.0.3';
+  static const int appBuildNumber = 4;
+  static const String githubRepoOwner = 'dheerajparat';
+  static const String githubRepoName = 'roomie_split';
+
   static const String apiBaseUrl = String.fromEnvironment(
     "API_BASE_URL",
     defaultValue: "https://roomie-split-backend.fastapicloud.dev/api",

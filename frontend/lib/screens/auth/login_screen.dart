@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../controllers/auth_controller.dart';
+import 'auth_wrapper.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
 
@@ -32,6 +33,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _passController.text,
     );
     if (!success) {
+      if (!mounted) return;
       Get.snackbar(
         'Login failed',
         auth.errorMessage ?? 'Please check your credentials and try again.',
@@ -39,6 +41,8 @@ class _LoginScreenState extends State<LoginScreen> {
         backgroundColor: Get.theme.colorScheme.error,
         colorText: Get.theme.colorScheme.onError,
       );
+    } else if (mounted && Navigator.of(context).canPop()) {
+      Get.offAll(() => const AuthWrapper());
     }
   }
 
@@ -55,24 +59,53 @@ class _LoginScreenState extends State<LoginScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Card(
-                elevation: 4,
+                elevation: 0,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(26),
+                  side: BorderSide(
+                    color: theme.colorScheme.outlineVariant.withAlpha(130),
+                  ),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.all(32.0),
+                  padding: const EdgeInsets.all(28.0),
                   child: Form(
                     key: _formKey,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Icon(
-                          Icons.home_work_rounded,
-                          size: 64,
-                          color: theme.colorScheme.primary,
+                        Center(
+                          child: Container(
+                            width: 72,
+                            height: 72,
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: [
+                                  theme.colorScheme.primary,
+                                  theme.colorScheme.tertiary,
+                                ],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                              borderRadius: BorderRadius.circular(22),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: theme.colorScheme.primary.withAlpha(
+                                    60,
+                                  ),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              Icons.home_work_rounded,
+                              size: 38,
+                              color: theme.colorScheme.onPrimary,
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 18),
                         Text(
                           'RoomieSplit',
                           textAlign: TextAlign.center,

@@ -4,7 +4,9 @@ import 'package:roomie_split/controllers/expense_controller.dart';
 import 'package:roomie_split/controllers/room_controller.dart';
 import 'package:roomie_split/screens/apps/homeview.dart';
 import 'package:roomie_split/screens/home/home_screen.dart';
+import 'package:roomie_split/services/app_update_service.dart';
 import 'package:roomie_split/services/shared_content_service.dart';
+import 'package:roomie_split/widgets/app_update_dialog.dart';
 import 'package:roomie_split/widgets/smart_share_expense_dialog.dart';
 
 class Home extends StatefulWidget {
@@ -32,6 +34,15 @@ class _HomeState extends State<Home> {
       shareSvc.onItemsReceived = (_) => _processSharedQueue();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _processSharedQueue();
+      });
+    }
+    if (Get.isRegistered<AppUpdateService>()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final updater = Get.find<AppUpdateService>();
+        final update = await updater.checkForUpdates();
+        if (mounted && update != null) {
+          await AppUpdateDialog.show(update);
+        }
       });
     }
   }

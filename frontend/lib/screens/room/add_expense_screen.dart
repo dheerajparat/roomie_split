@@ -14,13 +14,17 @@ class AddExpenseScreen extends StatefulWidget {
   final int roomId;
   final Expense? initialExpense;
   final bool isEditingPending;
+  final bool isEditingSynced;
 
   const AddExpenseScreen({
     super.key,
     required this.roomId,
     this.initialExpense,
     this.isEditingPending = false,
+    this.isEditingSynced = false,
   });
+
+  bool get isEditing => isEditingPending || isEditingSynced;
 
   @override
   State<AddExpenseScreen> createState() => _AddExpenseScreenState();
@@ -54,7 +58,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       _amountText.value = _amountController.text;
       _descController.text = initial.description ?? '';
       _selectedCategory.value = initial.category;
-      if (widget.isEditingPending) {
+      if (widget.isEditing) {
         _selectedDate.value = initial.expenseDate;
       }
     }
@@ -151,6 +155,18 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         splitUserIds: _splitAll.value ? null : _selectedSplitUserIds.toList(),
         description: _descController.text,
       );
+    } else if (widget.isEditingSynced && widget.initialExpense != null) {
+      success = await expProv.updateExpense(
+        roomId: widget.roomId,
+        expenseId: widget.initialExpense!.id,
+        title: _titleController.text,
+        amount: amount,
+        category: _selectedCategory.value,
+        expenseDate: _selectedDate.value,
+        paidById: _selectedPayerId.value,
+        splitUserIds: _splitAll.value ? null : _selectedSplitUserIds.toList(),
+        description: _descController.text,
+      );
     } else {
       success = await expProv.addExpense(
         roomId: widget.roomId,
@@ -173,6 +189,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         Get.snackbar(
           'Offline expense updated',
           'Changes saved locally.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      } else if (widget.isEditingSynced) {
+        Get.snackbar(
+          'Expense updated',
+          'Changes and splits saved.',
           snackPosition: SnackPosition.BOTTOM,
         );
       } else if (savedOffline) {
@@ -224,7 +246,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       return Scaffold(
         appBar: AppBar(
           title: Text(
-            widget.isEditingPending ? 'Edit Offline Expense' : 'Add Expense',
+            widget.isEditingPending
+                ? 'Edit Offline Expense'
+                : widget.isEditingSynced
+                ? 'Edit Expense'
+                : 'Add Expense',
           ),
         ),
         body: SingleChildScrollView(
@@ -237,7 +263,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!widget.isEditingPending) ...[
+                    if (!widget.isEditing) ...[
                       StaggeredEntrance(
                         index: 0,
                         child: AnimatedTapScale(
@@ -341,7 +367,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                     TextFormField(
                       controller: _titleController,
                       decoration: InputDecoration(
-                        labelText: 'What was bought? (Item / Title) *',
+                        labelText: 'Item / Title *',
                         hintText:
                             'e.g. Milk & Eggs, WiFi Bill, Vegetables, Rice',
                         prefixIcon: const Icon(Icons.shopping_bag_outlined),
@@ -380,13 +406,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          flex: 4,
+                          flex: 5,
                           child: InkWell(
                             onTap: _pickDate,
                             borderRadius: BorderRadius.circular(12),
                             child: InputDecorator(
                               decoration: InputDecoration(
-                                labelText: 'Date Bought',
+                                labelText: 'Date',
                                 prefixIcon: const Icon(
                                   Icons.calendar_month_outlined,
                                 ),
@@ -394,12 +420,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                               ),
-                              child: Text(
-                                DateFormat(
-                                  'dd MMM yyyy',
-                                ).format(_selectedDate.value),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  DateFormat(
+                                    'dd MMM yyyy',
+                                  ).format(_selectedDate.value),
+                                  maxLines: 1,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
@@ -699,6 +730,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                           : Text(
                               widget.isEditingPending
                                   ? 'Update Offline Expense'
+                                  : widget.isEditingSynced
+                                  ? 'Save Changes'
                                   : 'Record Expense',
                               style: const TextStyle(
                                 fontSize: 16,
