@@ -46,12 +46,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Accept Android SDK licenses
         working-directory: .
-        run: yes | sdkmanager --licenses > /dev/null || true
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] && [ -d /usr/local/lib/android/sdk ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            export ANDROID_HOME=/usr/local/lib/android/sdk
+          fi
+          SDKMANAGER=$(command -v sdkmanager || ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+          fi
+          echo "Using ANDROID_HOME=${ANDROID_HOME:-unset}, sdkmanager=${SDKMANAGER:-none}"
 
       - name: Set up Flutter (stable)
         uses: subosito/flutter-action@v2
@@ -115,7 +122,6 @@ jobs:
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
-          echo "apk_name=roomie_split-${TAG_NAME}.apk" >> "$GITHUB_OUTPUT"
           echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
           echo "Resolved: TAG=$TAG_NAME BUILD_NAME=$BUILD_NAME BUILD_NUMBER=$BUILD_NUMBER RELEASE=$SHOULD_RELEASE"
 
@@ -126,24 +132,31 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: flutter test
 
-      - name: Build release APK
+      - name: Build release APKs (split per ABI)
         run: |
-          flutter build apk --release \
+          flutter build apk --release --split-per-abi \
             --build-name="${{ steps.meta.outputs.build_name }}" \
             --build-number="${{ steps.meta.outputs.build_number }}"
 
-      - name: Rename APK for release
+      - name: Rename split APKs for release
         run: |
-          SRC="build/app/outputs/flutter-apk/app-release.apk"
-          DST="build/app/outputs/flutter-apk/${{ steps.meta.outputs.apk_name }}"
-          cp "$SRC" "$DST"
-          ls -lh "$DST"
+          TAG="${{ steps.meta.outputs.tag_name }}"
+          DIR="build/app/outputs/flutter-apk"
+          mkdir -p "$DIR/release-assets"
+          rm -f "$DIR/release-assets"/*.apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            SRC="$DIR/app-${abi}-release.apk"
+            if [ -f "$SRC" ]; then
+              cp "$SRC" "$DIR/release-assets/roomie_split-${TAG}-${abi}.apk"
+            fi
+          done
+          ls -lh "$DIR/release-assets/"
 
-      - name: Upload APK artifact
+      - name: Upload split APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: roomie_split-apk-${{ steps.meta.outputs.tag_name }}
-          path: frontend/build/app/outputs/flutter-apk/${{ steps.meta.outputs.apk_name }}
+          name: roomie_split-apks-${{ steps.meta.outputs.tag_name }}
+          path: frontend/build/app/outputs/flutter-apk/release-assets/*.apk
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -153,4 +166,4 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           name: RoomieSplit ${{ steps.meta.outputs.tag_name }}
           generate_release_notes: true
-          files: frontend/build/app/outputs/flutter-apk/${{ steps.meta.outputs.apk_name }}
+          files: frontend/build/app/outputs/flutter-apk/release-assets/*.apk
