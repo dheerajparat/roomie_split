@@ -241,7 +241,7 @@ class SettingsScreen extends StatelessWidget {
                     leading: const Icon(Icons.info_outline_rounded),
                     title: const Text('Version'),
                     trailing: const Text(
-                      '1.0.3',
+                      '1.0.4',
                       style: TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
 class AppConstants {
-  static const String appVersion = '1.0.3';
-  static const int appBuildNumber = 4;
+  static const String appVersion = '1.0.4';
+  static const int appBuildNumber = 5;
   static const String githubRepoOwner = 'dheerajparat';
   static const String githubRepoName = 'roomie_split';
 
