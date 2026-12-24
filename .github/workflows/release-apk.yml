@@ -1,0 +1,156 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag (e.g. v1.0.4). Leave empty to only upload artifact."
+        required: false
+        type: string
+      run_tests:
+        description: "Run flutter test before building APK"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=2g"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        working-directory: .
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Check Flutter version
+        run: flutter --version
+
+      - name: Restore optional debug keystore for consistent updates
+        working-directory: .
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "Restored debug.keystore from secret."
+          else
+            echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret set; Gradle will generate a debug keystore."
+          fi
+
+      - name: Resolve version and artifact name
+        id: meta
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REF_FULL: ${{ github.ref }}
+        run: |
+          PUBSPEC_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | tr -d '\r')
+          BASE_NAME="${PUBSPEC_VER%%+*}"
+          BASE_BUILD="${PUBSPEC_VER#*+}"
+          if [ "$BASE_BUILD" = "$PUBSPEC_VER" ] || [ -z "$BASE_BUILD" ]; then
+            BASE_BUILD="$RUN_NUMBER"
+          fi
+
+          if [[ "$REF_FULL" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          elif [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG_NAME="$INPUT_RELEASE_TAG"
+            SHOULD_RELEASE="true"
+          else
+            TAG_NAME="v${BASE_NAME}-build${RUN_NUMBER}"
+            SHOULD_RELEASE="false"
+          fi
+
+          BUILD_NAME="${TAG_NAME#v}"
+          BUILD_NAME="${BUILD_NAME%%-*}"
+          if ! [[ "$BUILD_NAME" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            BUILD_NAME="$BASE_NAME"
+          fi
+
+          # Ensure build number monotonically increases for tagged releases.
+          BUILD_NUMBER="$BASE_BUILD"
+          if [ "$SHOULD_RELEASE" = "true" ] && [ "$RUN_NUMBER" -gt "$BUILD_NUMBER" ] 2>/dev/null; then
+            BUILD_NUMBER="$RUN_NUMBER"
+          fi
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "apk_name=roomie_split-${TAG_NAME}.apk" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Resolved: TAG=$TAG_NAME BUILD_NAME=$BUILD_NAME BUILD_NUMBER=$BUILD_NUMBER RELEASE=$SHOULD_RELEASE"
+
+      - name: Install Dart/Flutter dependencies
+        run: flutter pub get
+
+      - name: Run Flutter tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: flutter test
+
+      - name: Build release APK
+        run: |
+          flutter build apk --release \
+            --build-name="${{ steps.meta.outputs.build_name }}" \
+            --build-number="${{ steps.meta.outputs.build_number }}"
+
+      - name: Rename APK for release
+        run: |
+          SRC="build/app/outputs/flutter-apk/app-release.apk"
+          DST="build/app/outputs/flutter-apk/${{ steps.meta.outputs.apk_name }}"
+          cp "$SRC" "$DST"
+          ls -lh "$DST"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roomie_split-apk-${{ steps.meta.outputs.tag_name }}
+          path: frontend/build/app/outputs/flutter-apk/${{ steps.meta.outputs.apk_name }}
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: RoomieSplit ${{ steps.meta.outputs.tag_name }}
+          generate_release_notes: true
+          files: frontend/build/app/outputs/flutter-apk/${{ steps.meta.outputs.apk_name }}
