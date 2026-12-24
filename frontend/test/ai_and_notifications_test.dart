@@ -407,15 +407,23 @@ void main() {
 
     final uri = UpiHelper.buildUpiPayUri(
       upiId: 'dheeraj@okicici',
-      payeeName: 'Dheeraj Parat',
+      payeeName: 'Dheeraj   Parat',
       amount: 345.5,
-      note: 'Rent split',
+      note: 'Rent & WiFi split',
     );
+    final raw = uri.toString();
     expect(uri.scheme, 'upi');
     expect(uri.host, 'pay');
+    expect(raw, contains('pa=dheeraj@okicici'));
+    expect(raw, contains('pn=Dheeraj%20Parat'));
+    expect(raw, contains('tn=Rent%20%26%20WiFi%20split'));
+    expect(raw, isNot(contains('%40')));
+    expect(raw, isNot(contains('+')));
     expect(uri.queryParameters['pa'], 'dheeraj@okicici');
+    expect(uri.queryParameters['pn'], 'Dheeraj Parat');
     expect(uri.queryParameters['am'], '345.50');
     expect(uri.queryParameters['cu'], 'INR');
+    expect(uri.queryParameters['tn'], 'Rent & WiFi split');
   });
 
   testWidgets('AiChatScreen Edit Draft dialog shows Split With and cancels cleanly without error', (tester) async {

@@ -121,26 +121,45 @@ class UpiHelper {
     );
   }
 
+  static String _sanitizeQueryValue(String value, {int maxRunes = 50}) {
+    final collapsed = value.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (collapsed.runes.length <= maxRunes) return collapsed;
+    return String.fromCharCodes(collapsed.runes.take(maxRunes)).trim();
+  }
+
   /// Builds a standard NPCI UPI payment URI for QR codes and UPI app deep links.
+  ///
+  /// Uses RFC 3986 encoding (spaces as `%20`, never `+`) and keeps the literal
+  /// `@` in `pa` (never `%40`), which strict Android UPI app intent handlers expect.
   static Uri buildUpiPayUri({
     required String upiId,
     required String payeeName,
     required double amount,
     String note = 'RoomieSplit Settlement',
   }) {
-    final cleanNote = note.trim().isEmpty
+    final cleanUpi = upiId.trim().toLowerCase();
+    final encodedPa = Uri.encodeComponent(cleanUpi).replaceAll('%40', '@');
+
+    final sanitizedName = _sanitizeQueryValue(payeeName);
+    final cleanName = sanitizedName.isEmpty
+        ? 'RoomieSplit User'
+        : sanitizedName;
+
+    final sanitizedNote = _sanitizeQueryValue(note);
+    final cleanNote = sanitizedNote.isEmpty
         ? 'RoomieSplit Settlement'
-        : note.trim();
-    return Uri(
-      scheme: 'upi',
-      host: 'pay',
-      queryParameters: {
-        'pa': upiId.trim().toLowerCase(),
-        'pn': payeeName.trim(),
-        'am': amount.toStringAsFixed(2),
-        'cu': 'INR',
-        'tn': cleanNote,
-      },
-    );
+        : sanitizedNote;
+
+    final formattedAmount =
+        (amount.isFinite && amount > 0) ? amount.toStringAsFixed(2) : '0.00';
+
+    final query =
+        'pa=$encodedPa'
+        '&pn=${Uri.encodeComponent(cleanName)}'
+        '&am=$formattedAmount'
+        '&cu=INR'
+        '&tn=${Uri.encodeComponent(cleanNote)}';
+
+    return Uri.parse('upi://pay?$query');
   }
 }

@@ -302,6 +302,17 @@ class NotificationCenterScreen extends StatelessWidget {
                                                     );
                                                 if (ok) {
                                                   await svc.markRead(item.id);
+                                                } else if (context.mounted) {
+                                                  Get.snackbar(
+                                                    'Action failed',
+                                                    roomCtrl.errorMessage ??
+                                                        'Failed to deny settlement',
+                                                    snackPosition:
+                                                        SnackPosition.BOTTOM,
+                                                    backgroundColor:
+                                                        scheme.error,
+                                                    colorText: scheme.onError,
+                                                  );
                                                 }
                                               },
                                               style: OutlinedButton.styleFrom(
@@ -327,6 +338,17 @@ class NotificationCenterScreen extends StatelessWidget {
                                                     );
                                                 if (ok) {
                                                   await svc.markRead(item.id);
+                                                } else if (context.mounted) {
+                                                  Get.snackbar(
+                                                    'Verification failed',
+                                                    roomCtrl.errorMessage ??
+                                                        'Failed to approve settlement',
+                                                    snackPosition:
+                                                        SnackPosition.BOTTOM,
+                                                    backgroundColor:
+                                                        scheme.error,
+                                                    colorText: scheme.onError,
+                                                  );
                                                 }
                                               },
                                               icon: const Icon(

@@ -115,7 +115,7 @@ class Settlement {
   final double amount;
   final DateTime settledAt;
   final String? notes;
-  final String status; // PENDING, APPROVED, DENIED
+  final String status; // PENDING, APPROVED, DENIED, CANCELLED
   final String? paymentMode; // ONLINE_UPI, OFFLINE_CASH
   final String? deniedReason;
   final bool isVerified;
@@ -124,7 +124,8 @@ class Settlement {
 
   bool get isApproved => status == 'APPROVED' || isVerified;
   bool get isDenied => status == 'DENIED';
-  bool get isPending => !isApproved && !isDenied;
+  bool get isCancelled => status == 'CANCELLED';
+  bool get isPending => !isApproved && !isDenied && !isCancelled;
 
   Settlement({
     required this.id,
@@ -147,7 +148,10 @@ class Settlement {
   factory Settlement.fromJson(Map<String, dynamic> json) {
     final verified = json['is_verified'] ?? false;
     final rawStatus = json['status']?.toString().toUpperCase();
-    final derivedStatus = (rawStatus == 'APPROVED' || rawStatus == 'DENIED' || rawStatus == 'PENDING')
+    final derivedStatus = (rawStatus == 'APPROVED' ||
+            rawStatus == 'DENIED' ||
+            rawStatus == 'CANCELLED' ||
+            rawStatus == 'PENDING')
         ? rawStatus!
         : (verified == true ? 'APPROVED' : 'PENDING');
     return Settlement(
